@@ -2,7 +2,8 @@
    - index.html 옆에 이 파일(sw.js)을 같은 폴더에 올려 두어야 동작합니다.
    - 온라인일 때는 항상 서버의 최신 파일을 받아 오고(업데이트가 바로 반영됨),
      연결이 없거나 4초 안에 응답이 없을 때만 저장해 둔 사본으로 앱을 엽니다.
-   - 다른 사이트로 가는 요청(AI, 환율, GitHub 동기화, 지도)은 건드리지 않습니다. */
+   - 위키백과 장소 사진은 한 번 본 것을 보관해 오프라인에서도 보여 줍니다.
+   - 그 밖의 다른 사이트 요청(AI, 환율, GitHub 동기화, 지도)은 건드리지 않습니다. */
 const CACHE = 'trip-planner-shell-v1';
 const NETWORK_TIMEOUT_MS = 4000;
 
@@ -40,10 +41,32 @@ async function networkFirst(request, fallbackKey) {
   return fromNetwork;   // 저장된 사본도 없으면 네트워크 결과(또는 오류)를 그대로
 }
 
+const PHOTO_CACHE = 'trip-planner-photos-v1';
+const PHOTO_LIMIT = 150;
+
+async function photoCacheFirst(request) {
+  const cache = await caches.open(PHOTO_CACHE);
+  const cached = await cache.match(request.url);
+  if (cached) return cached;
+  const res = await fetch(request);
+  /* 내용을 읽을 수 있는 정상 응답만 보관 (읽을 수 없는 응답은 저장 공간을 크게 차지함) */
+  if (res.ok && res.type !== 'opaque') {
+    await cache.put(request.url, res.clone());
+    const keys = await cache.keys();
+    if (keys.length > PHOTO_LIMIT) await Promise.all(keys.slice(0, keys.length - PHOTO_LIMIT).map(k => cache.delete(k)));
+  }
+  return res;
+}
+
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  if (url.hostname === 'upload.wikimedia.org') {
+    /* 한 번 본 장소 사진은 기기에 보관해 오프라인에서도 보이게 함 (최대 PHOTO_LIMIT장, 오래된 것부터 정리) */
+    event.respondWith(photoCacheFirst(req));
+    return;
+  }
   if (url.origin !== self.location.origin) return;
 
   if (req.mode === 'navigate') {
