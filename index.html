@@ -637,6 +637,10 @@
     .rc-edit .rc-day { padding: 5px 6px; margin-left: auto; }
     .rc-cur { font-size: 0.82rem; font-weight: 700; color: var(--muted); }
     #offlineBar { background: #fef3c7; color: #92400e; font-size: 0.78rem; font-weight: 600; padding: 7px 14px; text-align: center; line-height: 1.4; border-bottom: 1px solid #fde68a; }
+    .item-photo-wrap { position: relative; margin: 6px 0 8px 26px; border-radius: 10px; overflow: hidden; background: #f1f5f9; }
+    .item-photo { display: block; width: 100%; height: 130px; object-fit: cover; }
+    .photo-src { position: absolute; left: 6px; bottom: 6px; font-size: 0.66rem; color: #fff; background: rgba(15,23,42,0.55); padding: 2px 6px; border-radius: 6px; text-decoration: none; }
+    .photo-x { position: absolute; right: 6px; top: 6px; border: none; width: 24px; height: 24px; border-radius: 12px; background: rgba(15,23,42,0.55); color: #fff; font-size: 0.72rem; cursor: pointer; }
     .plan-day { margin: 10px 0; }
     .plan-day-title { font-weight: 700; font-size: 0.9rem; margin-bottom: 6px; }
     .plan-row { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-bottom: 1px solid var(--border); }
@@ -1154,6 +1158,12 @@
         • 현재 기기(localStorage)에만 저장됩니다.
       </div>
     </div>
+    <label style="display:flex; align-items:center; gap:7px; font-size:0.82rem; font-weight:600; cursor:pointer;">
+      <input type="checkbox" id="showPhotosChk" style="width:17px; height:17px; accent-color:var(--primary);" checked />
+      관광 일정에 장소 사진 표시 (위키백과)
+    </label>
+    <div class="hint">사진 파일은 저장하지 않고 주소만 저장하므로 용량을 거의 쓰지 않습니다.</div>
+    <div class="hint" id="storageUsage" style="margin-top:10px; color:var(--text);"></div>
     <div class="modal-actions">
       <button class="btn-sm" onclick="closeModal('settingsModal')">닫기</button>
       <button class="btn-sm primary" onclick="saveSettings()">저장</button>
@@ -1504,7 +1514,10 @@
           ...(typeof x.mapName === 'string' ? { mapName: x.mapName } : {}),
           ...(SAFE_ID_RE.test(str(x.lodgingId)) ? { lodgingId: str(x.lodgingId) } : {}),
           ...(x.timeAuto === true ? { timeAuto: true } : {}),
-          ...(x.lodgingManual === true ? { lodgingManual: true } : {})
+          ...(x.lodgingManual === true ? { lodgingManual: true } : {}),
+          /* 사진은 파일이 아니라 주소만 저장 */
+          ...(safeUrl(x.photo) ? { photo: safeUrl(x.photo), photoPage: safeUrl(x.photoPage) } : {}),
+          ...(x.photoTried === true ? { photoTried: true } : {})
         };
       }),
       bookings: arr(t.bookings).map(x => ({
@@ -1590,7 +1603,8 @@
         gistId: str(savedSettings.gistId),
         lastSync: str(savedSettings.lastSync),
         autoSync: savedSettings.autoSync !== false,
-        syncedRev: typeof savedSettings.syncedRev === 'number' ? savedSettings.syncedRev : null
+        syncedRev: typeof savedSettings.syncedRev === 'number' ? savedSettings.syncedRev : null,
+        showPhotos: savedSettings.showPhotos !== false
       };
     }
 
@@ -1979,6 +1993,7 @@
 
     renderItinerary(trip);
     renderDayBanner(trip);
+    loadPhotosForDay(trip, state.selectedDay);
     renderBookings(trip);
     renderTickets(trip);
     renderExpenses(trip);
@@ -2070,6 +2085,12 @@
             ${warnHtml}
             <span class="item-place">${escapeHtml(item.place)}</span>
           </div>
+          ${(item.photo && settings.showPhotos !== false) ? `
+          <div class="item-photo-wrap">
+            <img class="item-photo" src="${escapeHtml(item.photo)}" alt="" loading="lazy" crossorigin="anonymous" onerror="this.parentNode.style.display='none'" />
+            ${item.photoPage ? `<a class="photo-src" href="${escapeHtml(item.photoPage)}" target="_blank" rel="noopener">사진: 위키백과</a>` : ''}
+            <button class="photo-x" onclick="hidePhoto('${item.id}')" title="이 사진 숨기기">✕</button>
+          </div>` : ''}
           ${item.memo ? `<div class="item-memo">${escapeHtml(item.memo)}</div>` : ''}
           <div class="item-footer">
             <div class="map-links">${placeMaps}</div>
@@ -2327,7 +2348,12 @@
     const oldMins = parseTimeToMinutes(item.time);
     if (document.getElementById('editTime').value !== item.time) item.timeAuto = false;   // 직접 고친 시각은 유지
     item.time = document.getElementById('editTime').value;
-    if (item.place !== place) delete item.mapName;   // 이름을 고치면 새 이름으로 지도 검색
+    if (item.place !== place) {
+      delete item.mapName;   // 이름을 고치면 새 이름으로 지도 검색
+      delete item.photo;     // 사진도 새 이름으로 다시 찾음
+      delete item.photoPage;
+      delete item.photoTried;
+    }
     item.place = place;
     item.category = document.getElementById('editCategory').value;
     item.duration = document.getElementById('editDuration').value.trim();
@@ -4329,14 +4355,94 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
   }
 
   /* ==================== 설정 ==================== */
+  /* ==================== 장소 사진 (위키백과, 주소만 저장) ==================== */
+  const PHOTO_BATCH = 4;
+  let photoBusy = false;
+
+  /* 한국어 위키백과에서 장소 문서를 찾아 대표 사진의 주소를 가져옴. 제목이 장소명과 맞는 문서만 채택 */
+  async function findWikiPhoto(name, city) {
+    const params = new URLSearchParams({
+      action: 'query', format: 'json', origin: '*', generator: 'search', gsrnamespace: '0', gsrlimit: '5',
+      gsrsearch: `${name} ${city}`.trim(), prop: 'pageimages|info', piprop: 'thumbnail', pithumbsize: '480', inprop: 'url'
+    });
+    const res = await fetch(`https://ko.wikipedia.org/w/api.php?${params}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const pages = Object.values((data.query && data.query.pages) || {}).sort((a, b) => (a.index || 0) - (b.index || 0));
+    const norm = v => str(v).replace(/\([^)]*\)/g, '').replace(/[\s·\-,.'’]/g, '').toLowerCase();
+    const n = norm(name);
+    const c = norm(city);
+    const hit = pages.find(p => {
+      const t = norm(p.title);
+      return p.thumbnail && safeUrl(p.thumbnail.source) && t.length >= 2 && t !== c && (t.includes(n) || n.includes(t));
+    });
+    return hit ? { photo: hit.thumbnail.source, photoPage: safeUrl(hit.fullurl) } : null;
+  }
+
+  /* 보고 있는 날의 관광 일정 중 아직 사진을 찾아보지 않은 것만 몇 개씩 조회 */
+  async function loadPhotosForDay(trip, day) {
+    if (settings.showPhotos === false || photoBusy || !navigator.onLine) return;
+    const todo = getDayItems(trip, day)
+      .filter(x => x.category === '관광' && !x.photo && !x.photoTried && mapNameOf(x))
+      .slice(0, PHOTO_BATCH);
+    if (todo.length === 0) return;
+    photoBusy = true;
+    let changed = false;
+    try {
+      for (const item of todo) {
+        const name = mapNameOf(item).replace(/\([^)]*\)/g, ' ').split(/[&\/]/)[0].replace(/\s+/g, ' ').trim();
+        const found = name ? await findWikiPhoto(name, stopForItem(trip, item).city) : null;
+        if (found) Object.assign(item, found); else item.photoTried = true;
+        changed = true;
+      }
+    } catch (e) {
+      /* 연결 문제면 표시하지 않고 다음에 다시 시도 */
+    } finally {
+      photoBusy = false;
+    }
+    if (changed && state.trips.includes(trip)) {
+      saveState();
+      render();   // 남은 일정이 있으면 이어서 조회됨
+    }
+  }
+
+  function hidePhoto(itemId) {
+    const item = getCurrentTrip().items.find(x => x.id === itemId);
+    if (!item) return;
+    delete item.photo;
+    delete item.photoPage;
+    item.photoTried = true;   // 다시 찾지 않음
+    saveState();
+    render();
+  }
+
+  function storageUsageText() {
+    try {
+      let chars = 0;
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        chars += k.length + (localStorage.getItem(k) || '').length;
+      }
+      const kb = chars * 2 / 1024;   // 글자당 2바이트로 계산
+      const pct = Math.max(1, Math.round(kb / 5120 * 100));
+      return `이 기기 저장소 사용량: 약 ${kb < 1024 ? Math.round(kb) + 'KB' : (kb / 1024).toFixed(1) + 'MB'} / 한도 약 5MB (${pct}%)${pct >= 80 ? ' ⚠️ 지난 여행을 백업 후 삭제해 주세요.' : ''}`;
+    } catch (e) {
+      return '';
+    }
+  }
+
   function openSettingsModal() {
     document.getElementById('geminiKeyInput').value = settings.geminiApiKey || '';
+    document.getElementById('showPhotosChk').checked = settings.showPhotos !== false;
+    document.getElementById('storageUsage').textContent = storageUsageText();
     document.getElementById('settingsModal').classList.add('open');
   }
 
   function saveSettings() {
     settings.geminiApiKey = document.getElementById('geminiKeyInput').value.trim();
+    settings.showPhotos = document.getElementById('showPhotosChk').checked;
     saveSettingsToStorage();
+    render();
     recCache.clear();
     updateRecButtonLabel();
     closeModal('settingsModal');
