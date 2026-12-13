@@ -594,6 +594,12 @@
     .stale { color: #b45309; font-weight: 700; }
     .day-tab.today::before { content: "● "; color: var(--success); }
     .day-tab.today.active::before { color: #fff; }
+    .fx-calc { border: 1px solid var(--border); border-radius: 12px; padding: 11px; margin-bottom: 12px; background: #fff; }
+    .fx-calc-title { font-size: 0.86rem; font-weight: 700; margin-bottom: 8px; }
+    .fx-calc-row { display: grid; grid-template-columns: minmax(0, 1fr) 42%; gap: 6px; }
+    .fx-calc-row input { min-width: 0; width: 100%; font-size: 1.02rem; font-weight: 700; }
+    .fx-calc-row select { min-width: 0; width: 100%; }
+    .fx-calc-mid { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 0.76rem; color: var(--muted); line-height: 1.4; }
     .cat-row {
       display: grid;
       grid-template-columns: 52px 1fr auto;
@@ -831,6 +837,24 @@
         <span>원</span>
         <button class="btn-sm" id="fxLiveBtn" style="padding:4px 8px;" onclick="fetchLiveRate()" title="오늘 기준 환율 불러오기">🔄 실시간</button>
         <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener" style="font-size:0.7rem; color:var(--muted);">Rates By Exchange Rate API</a>
+      </div>
+
+      <!-- 환율 계산기: 위에서 정한 환율로 양방향 환산 (오프라인에서도 동작) -->
+      <div class="fx-calc">
+        <div class="fx-calc-title">💱 환율 계산기</div>
+        <div class="fx-calc-row">
+          <input type="number" id="calcFromAmt" inputmode="decimal" step="any" min="0" placeholder="금액 입력" oninput="updateCalc('from')" />
+          <select id="calcFromCur" onchange="updateCalc()"></select>
+        </div>
+        <div class="fx-calc-mid">
+          <button class="ctrl-btn" onclick="swapCalc()" title="위아래 통화 바꾸기">⇅ 바꾸기</button>
+          <span id="calcInfo"></span>
+        </div>
+        <div class="fx-calc-row">
+          <input type="number" id="calcToAmt" inputmode="decimal" step="any" min="0" placeholder="환산 금액" oninput="updateCalc('to')" />
+          <select id="calcToCur" onchange="updateCalc()"></select>
+        </div>
+        <button class="btn-sm" style="width:100%; padding:8px; margin-top:8px;" onclick="calcToExpense()">↓ 위쪽 금액을 경비 입력 칸에 넣기</button>
       </div>
 
       <div class="exp-summary-box">
@@ -2716,8 +2740,10 @@
     const codes = Object.keys(CURRENCIES);
     document.getElementById('fxCurrency').innerHTML = codes.filter(c => c !== 'KRW')
       .map(c => `<option value="${c}">${CURRENCIES[c].label.replace(/^\S+\s/, '')}</option>`).join('');
-    document.getElementById('expCurrency').innerHTML = codes
-      .map(c => `<option value="${c}">${CURRENCIES[c].label}</option>`).join('');
+    const allOpts = codes.map(c => `<option value="${c}">${CURRENCIES[c].label}</option>`).join('');
+    document.getElementById('expCurrency').innerHTML = allOpts;
+    document.getElementById('calcFromCur').innerHTML = allOpts;
+    document.getElementById('calcToCur').innerHTML = allOpts;
   }
 
   /* 여행을 열거나 바꿀 때 입력 폼 기본값을 그 여행에 맞춤 */
@@ -2726,6 +2752,13 @@
     if (!trip) return;
     document.getElementById('expCurrency').value = currencyForDay(trip, state.selectedDay);
     document.getElementById('expDay').dataset.reset = '1';
+    /* 환율 계산기: 현지 통화 → 원화로 시작 */
+    const local = currencyForDay(trip, state.selectedDay);
+    document.getElementById('calcFromCur').value = local === 'KRW' ? trip.fxCurrency : local;
+    document.getElementById('calcToCur').value = 'KRW';
+    document.getElementById('calcFromAmt').value = '';
+    document.getElementById('calcToAmt').value = '';
+    calcLast = 'from';
   }
 
   /* 경비 날짜를 고르면 그날 도시의 통화로 맞춤 (수정 중에는 건드리지 않음) */
@@ -2740,11 +2773,80 @@
     return amount * (trip.fxRates[currency] || 1);
   }
 
+  /* ==================== 환율 계산기 ==================== */
+  let calcLast = 'from';   // 마지막으로 직접 입력한 칸 (다른 칸이 계산 결과가 됨)
+
+  function calcRate(trip, cur) {
+    return cur === 'KRW' ? 1 : (trip.fxRates[cur] || CURRENCIES[cur].rate);
+  }
+
+  /* 원·엔·동처럼 소수 단위를 쓰지 않는 통화는 정수로, 나머지는 소수 둘째 자리까지 */
+  function calcRound(value, cur) {
+    const digits = ['KRW', 'JPY', 'VND'].includes(cur) ? 0 : 2;
+    return Number(value.toFixed(digits));
+  }
+
+  function updateCalc(source) {
+    if (source) calcLast = source;
+    const trip = getCurrentTrip();
+    if (!trip) return;
+    const fromCur = document.getElementById('calcFromCur').value;
+    const toCur = document.getElementById('calcToCur').value;
+    const fromEl = document.getElementById('calcFromAmt');
+    const toEl = document.getElementById('calcToAmt');
+    const rf = calcRate(trip, fromCur);
+    const rt = calcRate(trip, toCur);
+
+    const src = calcLast === 'from' ? fromEl : toEl;
+    const dst = calcLast === 'from' ? toEl : fromEl;
+    const v = parseFloat(src.value);
+    const valid = src.value !== '' && v >= 0;
+    dst.value = valid
+      ? (calcLast === 'from' ? calcRound(v * rf / rt, toCur) : calcRound(v * rt / rf, fromCur))
+      : '';
+
+    let info = fromCur === toCur ? '같은 통화입니다' : `1 ${fromCur} = ${formatRate(rf / rt)} ${toCur}`;
+    if (valid && v > 0) {
+      const krw = (parseFloat(fromEl.value) || 0) * rf;
+      const parts = [];
+      if (fromCur !== 'KRW' && toCur !== 'KRW') parts.push(`원화 약 ${Math.round(krw).toLocaleString()}원`);
+      if (trip.splitCount > 1) parts.push(`1인당 약 ${Math.round(krw / trip.splitCount).toLocaleString()}원 (${trip.splitCount}명)`);
+      if (parts.length) info += ' · ' + parts.join(' · ');
+    }
+    document.getElementById('calcInfo').textContent = info;
+  }
+
+  function swapCalc() {
+    const fromCur = document.getElementById('calcFromCur');
+    const toCur = document.getElementById('calcToCur');
+    const fromAmt = document.getElementById('calcFromAmt');
+    const toAmt = document.getElementById('calcToAmt');
+    [fromCur.value, toCur.value] = [toCur.value, fromCur.value];
+    [fromAmt.value, toAmt.value] = [toAmt.value, fromAmt.value];
+    calcLast = calcLast === 'from' ? 'to' : 'from';   // 직접 입력한 숫자는 그대로 두고 따라 옮김
+    updateCalc();
+  }
+
+  function calcToExpense() {
+    const amount = parseFloat(document.getElementById('calcFromAmt').value);
+    if (!(amount > 0)) {
+      showToast('계산기 위쪽 칸에 금액을 먼저 입력해 주세요.');
+      return;
+    }
+    document.getElementById('expCurrency').value = document.getElementById('calcFromCur').value;
+    document.getElementById('expAmount').value = amount;
+    const titleEl = document.getElementById('expTitle');
+    titleEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    titleEl.focus({ preventScroll: true });
+    showToast('금액과 통화를 넣었습니다. 지출 내역만 적고 추가하세요.');
+  }
+
   function formatRate(rate) {
     return Number(Number(rate).toPrecision(5)).toLocaleString(undefined, { maximumFractionDigits: 4 });
   }
 
   function renderExpenses(trip) {
+    updateCalc();   // 환율이나 정산 인원이 바뀌면 계산 결과도 다시 맞춤
     document.getElementById('splitCountInput').value = trip.splitCount;
     document.getElementById('fxCurrency').value = trip.fxCurrency;
     document.getElementById('fxRate').value = trip.fxRates[trip.fxCurrency];
