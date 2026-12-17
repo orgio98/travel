@@ -644,7 +644,8 @@
     .rc-cur { font-size: 0.82rem; font-weight: 700; color: var(--muted); }
     #offlineBar { background: #fef3c7; color: #92400e; font-size: 0.78rem; font-weight: 600; padding: 7px 14px; text-align: center; line-height: 1.4; border-bottom: 1px solid #fde68a; }
     .item-photo-wrap { position: relative; margin: 6px 0 8px 26px; border-radius: 10px; overflow: hidden; background: #f1f5f9; }
-    .item-photo { display: block; width: 100%; height: 130px; object-fit: cover; }
+    .item-photo { display: block; width: 100%; height: 130px; object-fit: cover; cursor: zoom-in; }
+    .item-photo.expanded { height: auto; max-height: 75vh; object-fit: contain; cursor: zoom-out; }
     .photo-src { position: absolute; left: 6px; bottom: 6px; font-size: 0.66rem; color: #fff; background: rgba(15,23,42,0.55); padding: 2px 6px; border-radius: 6px; text-decoration: none; }
     .photo-x { position: absolute; right: 6px; top: 6px; border: none; width: 24px; height: 24px; border-radius: 12px; background: rgba(15,23,42,0.55); color: #fff; font-size: 0.72rem; cursor: pointer; }
     .plan-day { margin: 10px 0; }
@@ -728,7 +729,7 @@
       </div>
 
       <button class="btn-sm primary" style="width:100%; padding:10px; margin-bottom:8px;" onclick="openPlanModal()">🤖 AI로 날짜별 일정 짜기 (도착·출발 시간 반영)</button>
-      <button class="btn-sm" style="width:100%; padding:10px; margin-bottom:12px;" id="importPlacesBtn" onclick="importVisitedPlaces()" title="방문 장소 앱에서 기록한 곳 중 이 여행 기간에 해당하는 곳을 날짜별 일정에 추가합니다">📍 방문 기록 가져오기 (방문 장소 앱 → 일정)</button>
+      <button class="btn-sm" style="width:100%; padding:10px; margin-bottom:12px;" id="importPlacesBtn" onclick="importVisitedPlaces()" title="방문 장소 앱에서 기록한 곳 중 이 여행 기간에 해당하는 곳을 사진과 함께 날짜별 일정에 추가합니다">📍 방문 기록·사진 가져오기 (방문 장소 앱 → 일정)</button>
 
       <div class="day-toolbar">
         <div class="day-tabs" id="dayTabs"></div>
@@ -1544,7 +1545,8 @@
           ...(safeUrl(x.photo) ? { photo: safeUrl(x.photo), photoPage: safeUrl(x.photoPage) } : {}),
           ...(x.photoTried === true ? { photoTried: true } : {}),
           /* 방문 장소 앱에서 가져온 항목이면 그 기록의 id */
-          ...(SAFE_ID_RE.test(str(x.srcPlace)) ? { srcPlace: str(x.srcPlace) } : {})
+          ...(SAFE_ID_RE.test(str(x.srcPlace)) ? { srcPlace: str(x.srcPlace) } : {}),
+          ...(typeof x.placePhoto === 'boolean' ? { placePhoto: x.placePhoto } : {})
         };
       }),
       /* 이미 가져온 방문 기록 id (일정에서 지워도 다시 들어오지 않게 함) */
@@ -2024,6 +2026,7 @@
     renderItinerary(trip);
     renderDayBanner(trip);
     loadPhotosForDay(trip, state.selectedDay);
+    ensurePlacePhotos(trip);
     renderBookings(trip);
     renderTickets(trip);
     renderExpenses(trip);
@@ -2115,12 +2118,7 @@
             ${warnHtml}
             <span class="item-place">${escapeHtml(item.place)}</span>
           </div>
-          ${(item.photo && settings.showPhotos !== false) ? `
-          <div class="item-photo-wrap">
-            <img class="item-photo" src="${escapeHtml(item.photo)}" alt="" loading="lazy" crossorigin="anonymous" onerror="this.parentNode.style.display='none'" />
-            ${item.photoPage ? `<a class="photo-src" href="${escapeHtml(item.photoPage)}" target="_blank" rel="noopener">사진: 위키백과</a>` : ''}
-            <button class="photo-x" onclick="hidePhoto('${item.id}')" title="이 사진 숨기기">✕</button>
-          </div>` : ''}
+          ${photoBlockHtml(item)}
           ${item.memo ? `<div class="item-memo">${escapeHtml(item.memo)}</div>` : ''}
           <div class="item-footer">
             <div class="map-links">${placeMaps}</div>
@@ -4491,7 +4489,7 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
   async function loadPhotosForDay(trip, day) {
     if (settings.showPhotos === false || photoBusy || !navigator.onLine) return;
     const todo = getDayItems(trip, day)
-      .filter(x => x.category === '관광' && !x.photo && !x.photoTried && mapNameOf(x))
+      .filter(x => x.category === '관광' && !x.photo && !x.photoTried && x.placePhoto !== true && mapNameOf(x))
       .slice(0, PHOTO_BATCH);
     if (todo.length === 0) return;
     photoBusy = true;
@@ -4517,9 +4515,13 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
   function hidePhoto(itemId) {
     const item = getCurrentTrip().items.find(x => x.id === itemId);
     if (!item) return;
-    delete item.photo;
-    delete item.photoPage;
-    item.photoTried = true;   // 다시 찾지 않음
+    if (item.placePhoto === true) {
+      item.placePhoto = false;   // 내 사진만 숨김 (기기에 받아 둔 사진과 방문 장소 앱의 원본은 그대로)
+    } else {
+      delete item.photo;
+      delete item.photoPage;
+      item.photoTried = true;   // 다시 찾지 않음
+    }
     saveState();
     render();
   }
@@ -4683,6 +4685,162 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
     '쇼핑/기타': '쇼핑'
   };
   let placesImportBusy = false;
+  let lastPlacesGistFiles = null;
+
+  /* ---------- 방문 장소 사진 ----------
+     사진 파일은 여행 데이터(localStorage·여행 Gist)에 넣지 않는다. 일정에는 '사진 있음' 표시만 남기고,
+     사진 자체는 방문 장소 Gist에서 받아 이 기기의 별도 보관소(IndexedDB)에 둔다.
+     다른 기기에서는 같은 토큰으로 필요할 때 받아 오고, 한 번 받은 사진은 오프라인에서도 보인다. */
+  const placePhotoUrls = new Map();      // 장소 id → 화면 표시용 주소(blob:)
+  const placePhotoMissing = new Set();   // 원본에서 찾지 못한 id (이번 실행 동안 다시 찾지 않음)
+  let placePhotoBusy = false;
+  let placePhotoRetryAt = 0;
+  let mediaDbPromise = null;
+
+  function mediaDb() {
+    if (!mediaDbPromise) {
+      mediaDbPromise = new Promise((resolve, reject) => {
+        if (!window.indexedDB) return reject(new Error('IndexedDB 없음'));
+        const req = indexedDB.open('trip-planner-media', 1);
+        req.onupgradeneeded = () => req.result.createObjectStore('placePhotos');
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      mediaDbPromise.catch(() => {});
+    }
+    return mediaDbPromise;
+  }
+
+  /* 기기 보관소를 쓸 수 없으면(사생활 보호 모드 등) 조용히 건너뜀: 이 경우 사진은 켜 있는 동안만 유지 */
+  async function idbGetPhotos(ids) {
+    const out = new Map();
+    try {
+      const db = await mediaDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('placePhotos', 'readonly');
+        const store = tx.objectStore('placePhotos');
+        ids.forEach(id => {
+          const r = store.get(id);
+          r.onsuccess = () => { if (typeof r.result === 'string') out.set(id, r.result); };
+        });
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } catch (e) { /* 보관소 없음 */ }
+    return out;
+  }
+
+  async function idbPutPhotos(map) {
+    if (map.size === 0) return;
+    try {
+      const db = await mediaDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('placePhotos', 'readwrite');
+        const store = tx.objectStore('placePhotos');
+        map.forEach((dataUrl, id) => store.put(dataUrl, id));
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } catch (e) { /* 용량 부족 등: 이번 실행 동안만 메모리에서 표시 */ }
+  }
+
+  /* 방문 장소 앱이 저장한 data: 주소(JPEG 등)를 화면 표시용 blob: 주소로 바꿈. 이미지가 아니면 빈 문자열 */
+  function dataUrlToObjectUrl(dataUrl) {
+    const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(str(dataUrl));
+    if (!m) return '';
+    try {
+      const bin = atob(m[2].replace(/\s/g, ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return URL.createObjectURL(new Blob([bytes], { type: m[1] }));
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function rememberPlacePhotos(map) {
+    let count = 0;
+    map.forEach((dataUrl, id) => {
+      if (placePhotoUrls.has(id)) return;
+      const url = dataUrlToObjectUrl(dataUrl);
+      if (url) {
+        placePhotoUrls.set(id, url);
+        count++;
+      }
+    });
+    return count;
+  }
+
+  /* Gist 응답의 사진 묶음 파일(photos_N.json: { 장소id: data주소 })에서 필요한 장소의 사진만 꺼냄 */
+  async function extractPlacePhotos(files, ids) {
+    const want = new Set(ids);
+    const out = new Map();
+    if (!files || want.size === 0) return out;
+    for (const name of Object.keys(files)) {
+      if (!/^photos_\d+\.json$/.test(name)) continue;
+      if (out.size === want.size) break;
+      const file = files[name];
+      let content = file && file.content;
+      if (file && file.truncated && file.raw_url) {
+        const rawRes = await fetch(file.raw_url, { cache: 'no-store' });
+        if (!rawRes.ok) throw new Error(`HTTP ${rawRes.status}`);
+        content = await rawRes.text();
+      }
+      let chunk = null;
+      try { chunk = JSON.parse(content || 'null'); } catch (e) { chunk = null; }
+      if (!chunk || typeof chunk !== 'object') continue;
+      want.forEach(id => {
+        const v = chunk[id];
+        if (typeof v === 'string' && v.length < 3 * 1024 * 1024 && /^data:image\/(jpeg|png|webp);base64,/.test(v)) out.set(id, v);
+      });
+    }
+    return out;
+  }
+
+  /* 이 여행의 일정 중 사진 표시가 있는데 아직 화면에 올리지 못한 것을 기기 보관소 → 방문 장소 Gist 순으로 찾음 */
+  async function ensurePlacePhotos(trip) {
+    if (settings.showPhotos === false || placePhotoBusy) return;
+    const need = [...new Set(trip.items
+      .filter(x => x.placePhoto === true && x.srcPlace && !placePhotoUrls.has(x.srcPlace) && !placePhotoMissing.has(x.srcPlace))
+      .map(x => x.srcPlace))];
+    if (need.length === 0) return;
+    placePhotoBusy = true;
+    let shown = 0;
+    try {
+      shown += rememberPlacePhotos(await idbGetPhotos(need));
+      const rest = need.filter(id => !placePhotoUrls.has(id));
+      if (rest.length && navigator.onLine && settings.gistToken && Date.now() >= placePhotoRetryAt) {
+        await fetchVisitedPlaces();
+        const photos = await extractPlacePhotos(lastPlacesGistFiles, rest);
+        shown += rememberPlacePhotos(photos);
+        await idbPutPhotos(photos);
+        rest.forEach(id => { if (!placePhotoUrls.has(id)) placePhotoMissing.add(id); });
+      }
+    } catch (e) {
+      placePhotoRetryAt = Date.now() + 60000;   // 연결 문제면 1분 뒤에 다시
+    } finally {
+      placePhotoBusy = false;
+    }
+    if (shown && state.trips.includes(trip)) render();
+  }
+
+  function photoBlockHtml(item) {
+    if (settings.showPhotos === false) return '';
+    const own = (item.placePhoto === true && item.srcPlace) ? (placePhotoUrls.get(item.srcPlace) || '') : '';
+    const src = own || item.photo;
+    if (!src) return '';
+    const label = own
+      ? '<span class="photo-src">내 사진</span>'
+      : (item.photoPage ? `<a class="photo-src" href="${escapeHtml(item.photoPage)}" target="_blank" rel="noopener">사진: 위키백과</a>` : '');
+    return `
+          <div class="item-photo-wrap">
+            <img class="item-photo" src="${escapeHtml(src)}" alt="" loading="lazy" ${own ? '' : 'crossorigin="anonymous"'} onclick="this.classList.toggle('expanded')" onerror="this.parentNode.style.display='none'" />
+            ${label}
+            <button class="photo-x" onclick="hidePhoto('${item.id}')" title="이 사진 숨기기">✕</button>
+          </div>`;
+  }
 
   function ymdLocal(dt) {
     return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
@@ -4725,7 +4883,7 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
     return found.length ? str(found[0].id) : '';
   }
 
-  /* 방문 장소 Gist에서 장소 목록(사진 제외)을 읽어 옴 */
+  /* 방문 장소 Gist에서 장소 목록을 읽어 옴. 사진은 extractPlacePhotos가 같은 응답에서 따로 꺼냄 */
   async function fetchVisitedPlaces() {
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!settings.placesGistId) {
@@ -4754,6 +4912,7 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
       let parsed = null;
       try { parsed = JSON.parse(content || 'null'); } catch (e) { parsed = null; }
       if (!parsed || !Array.isArray(parsed.places)) throw new Error('방문 장소 데이터를 읽을 수 없습니다.');
+      lastPlacesGistFiles = data.files;   // 사진 묶음(photos_N.json)은 같은 응답에 들어 있음
       return parsed.places.filter(x => x && typeof x === 'object');
     }
     return [];
@@ -4774,7 +4933,8 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
       duration: '', nextTransit: '', transitAuto: false, transitTo: '',
       memo,
       done: true,              // 이미 다녀온 곳
-      srcPlace: str(p.id)
+      srcPlace: str(p.id),
+      ...(p.hasPhoto ? { placePhoto: true } : {})
     };
   }
 
@@ -4825,6 +4985,37 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
         .filter(x => x.day !== null)
         .sort((a, b) => (a.day - b.day) || ((Number(a.p.updatedAt) || 0) - (Number(b.p.updatedAt) || 0)));
 
+      /* 예전에 사진 없이 가져온 기록 중 원본에 사진이 있는 것 (직접 숨긴 것은 제외) */
+      const metaById = new Map(places.map(p => [str(p.id), p]));
+      const backfill = trip.items.filter(x => x.srcPlace && x.placePhoto === undefined && metaById.get(x.srcPlace) && metaById.get(x.srcPlace).hasPhoto);
+
+      /* 사진은 같은 응답에 들어 있으므로 추가 요청 없이 꺼내 기기 보관소에 둠. 실패해도 기록 가져오기는 계속 */
+      let photoCount = 0;
+      let photoFailed = false;
+      const photoIds = [...fresh.filter(x => x.p.hasPhoto).map(x => str(x.p.id)), ...backfill.map(x => x.srcPlace)];
+      if (photoIds.length) {
+        try {
+          const photos = await extractPlacePhotos(lastPlacesGistFiles, photoIds);
+          rememberPlacePhotos(photos);
+          await idbPutPhotos(photos);
+          photoCount = photos.size;
+        } catch (e) {
+          photoFailed = true;
+        }
+        const still = getCurrentTrip();
+        if (!still || still.id !== trip.id) return;
+      }
+
+      if (fresh.length === 0 && backfill.length > 0) {
+        backfill.forEach(x => { x.placePhoto = true; });
+        saveState();
+        render();
+        showToast(photoFailed
+          ? '사진을 받지 못했습니다. 연결을 확인한 뒤 다시 눌러 주세요.'
+          : `새 방문 기록은 없고, 이미 가져온 기록 ${backfill.length}곳에 사진 ${photoCount}장을 붙였습니다.`);
+        return;
+      }
+
       if (fresh.length === 0) {
         const last = tripDayDate(trip, trip.daysCount);
         showToast(`새로 가져올 방문 기록이 없습니다. (여행 기간 ${trip.startDate.slice(5).replace('-', '/')}~${last.getMonth() + 1}/${last.getDate()}, 방문 장소 기록 ${places.length}곳 확인)`);
@@ -4832,6 +5023,7 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
       }
 
       snapshotForUndo();
+      backfill.forEach(x => { x.placePhoto = true; });
       const perDay = {};
       fresh.forEach(({ p, day }) => {
         insertItemByTime(trip, visitedPlaceToItem(p, day));
@@ -4841,7 +5033,8 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
       saveState();
       render();
       const detail = Object.keys(perDay).map(Number).sort((a, b) => a - b).map(d => `Day ${d}: ${perDay[d]}곳`).join(', ');
-      showToast(`방문 기록 ${fresh.length}곳을 일정에 추가했습니다. (${detail})`, { undo: true });
+      const photoNote = photoFailed ? ' · 사진은 받지 못해 다음에 다시 시도합니다' : (photoCount ? ` · 사진 ${photoCount}장` : '');
+      showToast(`방문 기록 ${fresh.length}곳을 일정에 추가했습니다. (${detail})${photoNote}`, { undo: true });
     } catch (err) {
       const offline = err instanceof TypeError;
       showToast(`방문 기록을 가져오지 못했습니다: ${offline ? '인터넷 연결을 확인해 주세요' : err.message}`);
