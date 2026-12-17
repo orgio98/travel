@@ -264,8 +264,11 @@
       background: #fff;
     }
     .item-card.done {
-      opacity: 0.55;
       background: #f8fafc;
+    }
+    /* 다녀온 일정은 글자와 버튼만 흐리게 하고, 사진은 원래 밝기로 둠 */
+    .item-card.done > *:not(.item-photo-wrap) {
+      opacity: 0.55;
     }
     .item-row1 {
       display: flex;
@@ -1430,12 +1433,19 @@
     } else {
       undoSnapshot = null;
     }
+    if (opts.action) {
+      const btn = document.createElement('button');
+      btn.className = 'toast-undo';
+      btn.textContent = opts.action.label;
+      btn.onclick = () => { el.classList.remove('show'); opts.action.fn(); };
+      el.appendChild(btn);
+    }
     el.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       el.classList.remove('show');
       if (opts.undo) undoSnapshot = null;
-    }, opts.undo ? 6000 : 2600);
+    }, opts.action ? 10000 : (opts.undo ? 6000 : 2600));
   }
 
   function snapshotForUndo() {
@@ -4953,6 +4963,27 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
     replaceDayItems(trip, item.day, [...others, ...lodging]);
   }
 
+  /* 가져왔다가 일정에서 지운 방문 기록을 사용자가 원할 때 다시 넣음 (사진 포함) */
+  async function restoreDeletedPlaces(tripId, removed) {
+    const trip = getCurrentTrip();
+    if (!trip || trip.id !== tripId) return;
+    const present = new Set(trip.items.map(x => x.srcPlace).filter(Boolean));
+    const list = removed.filter(x => !present.has(str(x.p.id)) && x.day <= trip.daysCount);
+    if (list.length === 0) return;
+    try {
+      const photos = await extractPlacePhotos(lastPlacesGistFiles, list.filter(x => x.p.hasPhoto).map(x => str(x.p.id)));
+      rememberPlacePhotos(photos);
+      await idbPutPhotos(photos);
+    } catch (e) { /* 사진은 나중에 ensurePlacePhotos가 다시 시도 */ }
+    const now = getCurrentTrip();
+    if (!now || now.id !== tripId) return;
+    snapshotForUndo();
+    list.forEach(({ p, day }) => insertItemByTime(trip, visitedPlaceToItem(p, day)));
+    saveState();
+    render();
+    showToast(`지웠던 방문 기록 ${list.length}곳을 다시 가져왔습니다.`, { undo: true });
+  }
+
   async function importVisitedPlaces() {
     if (placesImportBusy) return;
     const trip = getCurrentTrip();
@@ -4985,6 +5016,17 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
         .filter(x => x.day !== null)
         .sort((a, b) => (a.day - b.day) || ((Number(a.p.updatedAt) || 0) - (Number(b.p.updatedAt) || 0)));
 
+      /* 가져온 뒤 일정에서 지운 기록: 자동으로 되살리지는 않고, 다시 가져올지 물어봄 */
+      const inItems = new Set(trip.items.map(x => x.srcPlace).filter(Boolean));
+      const removed = places
+        .filter(p => SAFE_ID_RE.test(str(p.id)) && str(p.name).trim() && trip.importedPlaces.includes(str(p.id)) && !inItems.has(str(p.id)))
+        .map(p => ({ p, day: tripDayOfDate(trip, p.date) }))
+        .filter(x => x.day !== null);
+      const restoreOffer = removed.length
+        ? { label: '다시 가져오기', fn: () => restoreDeletedPlaces(trip.id, removed) }
+        : null;
+      const removedNames = removed.slice(0, 2).map(x => str(x.p.name).trim()).join(', ') + (removed.length > 2 ? ' 등' : '');
+
       /* 예전에 사진 없이 가져온 기록 중 원본에 사진이 있는 것 (직접 숨긴 것은 제외) */
       const metaById = new Map(places.map(p => [str(p.id), p]));
       const backfill = trip.items.filter(x => x.srcPlace && x.placePhoto === undefined && metaById.get(x.srcPlace) && metaById.get(x.srcPlace).hasPhoto);
@@ -5010,9 +5052,16 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
         backfill.forEach(x => { x.placePhoto = true; });
         saveState();
         render();
-        showToast(photoFailed
+        showToast((photoFailed
           ? '사진을 받지 못했습니다. 연결을 확인한 뒤 다시 눌러 주세요.'
-          : `새 방문 기록은 없고, 이미 가져온 기록 ${backfill.length}곳에 사진 ${photoCount}장을 붙였습니다.`);
+          : `새 방문 기록은 없고, 이미 가져온 기록 ${backfill.length}곳에 사진 ${photoCount}장을 붙였습니다.`)
+          + (restoreOffer ? ` 전에 지운 ${removed.length}곳(${removedNames})도 다시 가져올 수 있습니다.` : ''),
+          restoreOffer ? { action: restoreOffer } : {});
+        return;
+      }
+
+      if (fresh.length === 0 && restoreOffer) {
+        showToast(`새 방문 기록은 없습니다. 전에 일정에서 지운 ${removed.length}곳(${removedNames})을 다시 가져올까요?`, { action: restoreOffer });
         return;
       }
 
@@ -5034,7 +5083,8 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
       render();
       const detail = Object.keys(perDay).map(Number).sort((a, b) => a - b).map(d => `Day ${d}: ${perDay[d]}곳`).join(', ');
       const photoNote = photoFailed ? ' · 사진은 받지 못해 다음에 다시 시도합니다' : (photoCount ? ` · 사진 ${photoCount}장` : '');
-      showToast(`방문 기록 ${fresh.length}곳을 일정에 추가했습니다. (${detail})${photoNote}`, { undo: true });
+      const removedNote = removed.length ? ` · 전에 지운 ${removed.length}곳은 버튼을 한 번 더 누르면 다시 가져올 수 있습니다` : '';
+      showToast(`방문 기록 ${fresh.length}곳을 일정에 추가했습니다. (${detail})${photoNote}${removedNote}`, { undo: true });
     } catch (err) {
       const offline = err instanceof TypeError;
       showToast(`방문 기록을 가져오지 못했습니다: ${offline ? '인터넷 연결을 확인해 주세요' : err.message}`);
