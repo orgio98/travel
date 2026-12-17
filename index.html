@@ -1042,7 +1042,9 @@
     <div class="hint">사진은 읽기 위해 내 Gemini API 키로 Google에 전송되며, 앱에는 저장되지 않습니다.</div>
     <div id="rcStatus" class="hint" style="margin-top:8px;"></div>
     <details id="rcPasteBox" style="margin-top:10px;">
-      <summary style="font-size:0.8rem; font-weight:600; color:var(--muted); cursor:pointer;">다른 AI의 답변(JSON) 붙여넣어 가져오기</summary>
+      <summary style="font-size:0.8rem; font-weight:600; color:var(--muted); cursor:pointer;">다른 AI 앱으로 처리하기 (Google AI를 쓸 수 없을 때)</summary>
+      <div class="hint">① 프롬프트를 복사해 쓸 수 있는 AI 앱에 붙여넣고(사진이 있으면 함께 첨부) ② 받은 JSON 답변을 아래에 붙여넣으세요.</div>
+      <button class="btn-sm" style="width:100%; padding:9px; margin-top:6px;" onclick="copyAiPrompt(this)">📋 AI용 프롬프트 복사</button>
       <textarea id="rcPaste" rows="4" style="width:100%; margin-top:8px;" placeholder='[{"title":"...", "amount":1000, ...}]'></textarea>
       <button class="btn-sm" style="width:100%; padding:9px; margin-top:6px;" onclick="receiptFromPaste()">붙여넣은 답변으로 미리보기</button>
     </details>
@@ -1075,7 +1077,9 @@
     <div class="hint">넣은 내용은 정리를 위해 내 Gemini API 키로 Google에 전송됩니다.</div>
     <div id="impStatus" class="hint" style="margin-top:8px;"></div>
     <details id="impPasteBox" style="margin-top:10px;">
-      <summary style="font-size:0.8rem; font-weight:600; color:var(--muted); cursor:pointer;">다른 AI의 답변(JSON) 붙여넣어 가져오기</summary>
+      <summary style="font-size:0.8rem; font-weight:600; color:var(--muted); cursor:pointer;">다른 AI 앱으로 처리하기 (Google AI를 쓸 수 없을 때)</summary>
+      <div class="hint">① 프롬프트를 복사해 쓸 수 있는 AI 앱에 붙여넣고(사진이 있으면 함께 첨부) ② 받은 JSON 답변을 아래에 붙여넣으세요.</div>
+      <button class="btn-sm" style="width:100%; padding:9px; margin-top:6px;" onclick="copyAiPrompt(this)">📋 AI용 프롬프트 복사</button>
       <textarea id="impPaste" rows="4" style="width:100%; margin-top:8px;" placeholder='[{"kind":"ticket", ...}]'></textarea>
       <button class="btn-sm" style="width:100%; padding:9px; margin-top:6px;" onclick="importFromPaste()">붙여넣은 답변으로 미리보기</button>
     </details>
@@ -1164,7 +1168,9 @@
     <button class="btn-sm primary" id="planGenBtn" style="width:100%; padding:10px;" onclick="generatePlan()">✨ AI 일정 생성하기</button>
     <div id="planStatus" class="hint" style="margin-top:8px;"></div>
     <details id="planPasteBox" style="margin-top:10px;">
-      <summary style="font-size:0.8rem; font-weight:600; color:var(--muted); cursor:pointer;">다른 AI의 답변(JSON) 붙여넣어 가져오기</summary>
+      <summary style="font-size:0.8rem; font-weight:600; color:var(--muted); cursor:pointer;">다른 AI 앱으로 처리하기 (Google AI를 쓸 수 없을 때)</summary>
+      <div class="hint">① 프롬프트를 복사해 쓸 수 있는 AI 앱에 붙여넣고(사진이 있으면 함께 첨부) ② 받은 JSON 답변을 아래에 붙여넣으세요.</div>
+      <button class="btn-sm" style="width:100%; padding:9px; margin-top:6px;" onclick="copyAiPrompt(this)">📋 AI용 프롬프트 복사</button>
       <textarea id="planPaste" rows="4" style="width:100%; margin-top:8px;" placeholder='[{"day":1,"time":"14:30","place":"...", ...}]'></textarea>
       <button class="btn-sm" style="width:100%; padding:9px; margin-top:6px;" onclick="importPlanFromPaste()">붙여넣은 답변으로 미리보기</button>
     </details>
@@ -3055,6 +3061,8 @@
     };
   }
 
+  const GEMINI_BLOCKED_MSG = 'Google AI에 연결하지 못했습니다. 중국 본토·홍콩처럼 Google AI가 지원되지 않거나 막힌 곳에서는 이 기능이 동작하지 않습니다. 로밍 데이터로 바꿔 다시 시도하거나, 아래 "다른 AI 앱으로 처리하기"를 이용해 주세요.';
+
   async function callGeminiOnce(model, promptObj, useSearchGrounding, maxTokens = 8192) {
     if (!navigator.onLine) {
       const err = new Error('오프라인 상태입니다. 인터넷에 연결된 뒤 다시 시도해 주세요.');
@@ -3074,19 +3082,48 @@
       payload.generationConfig.responseMimeType = 'application/json';
     }
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.geminiApiKey },
-      body: JSON.stringify(payload)
-    });
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.geminiApiKey },
+        body: JSON.stringify(payload)
+      });
+    } catch (netErr) {
+      /* 서버에 닿지 못함: 연결 불량이거나, 중국 본토처럼 Google이 막힌 곳 */
+      const err = new Error(GEMINI_BLOCKED_MSG);
+      err.blocked = true;
+      throw err;
+    }
 
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      const err = new Error((errData.error && errData.error.message) || `HTTP ${res.status}`);
+      const msg = (errData.error && errData.error.message) || `HTTP ${res.status}`;
+      const blocked = /location is not supported/i.test(msg);   // Google AI 미지원 지역(중국 본토·홍콩 등)
+      const err = new Error(blocked ? GEMINI_BLOCKED_MSG : msg);
       err.status = res.status;
+      err.blocked = blocked;
       throw err;
     }
     return await res.json();
+  }
+
+  /* '다른 AI 앱으로 처리하기' 상자의 프롬프트 복사: 어느 창의 버튼인지에 따라 해당 프롬프트를 만듦 */
+  async function copyAiPrompt(btn) {
+    const boxId = btn.closest('details').id;
+    let promptObj = null;
+    if (boxId === 'rcPasteBox') {
+      promptObj = buildReceiptPrompt(document.getElementById('rcText').value.trim());
+    } else if (boxId === 'impPasteBox') {
+      promptObj = buildImportPrompt(document.getElementById('impText').value.trim());
+    } else if (boxId === 'planPasteBox') {
+      const ctx = readPlanForm();
+      if (!ctx) return;
+      promptObj = buildPlanPrompt(ctx);
+    }
+    if (!promptObj) return;
+    const ok = await copyToClipboard(`${promptObj.system}\n\n${promptObj.user}`);
+    showToast(ok ? '프롬프트를 복사했습니다. AI 앱에 붙여넣어 주세요.' : '복사하지 못했습니다. 브라우저의 클립보드 권한을 확인해 주세요.');
   }
 
   function extractJsonArray(rawText) {
@@ -3151,7 +3188,7 @@
         return { result, isGrounded };
       } catch (e) {
         lastErr = e;
-        if (e.offline || e.status === 401 || e.status === 403 || /API key/i.test(e.message)) break;
+        if (e.offline || e.blocked || e.status === 401 || e.status === 403 || /API key/i.test(e.message)) break;
       }
     }
     throw lastErr;
@@ -3704,6 +3741,7 @@ ${dayLines}
       const { result, isGrounded } = await geminiJsonArray(promptObj, arr => buildPlanDraft(arr, ctx), 24000);
       showPlanDraft(result, isGrounded ? 'Google 실시간 웹검색 기반으로 생성' : 'Gemini AI 지식 기반으로 생성');
     } catch (err) {
+      if (err.blocked) document.getElementById('planPasteBox').open = true;
       statusEl.textContent = `일정 생성 오류: ${err.message}` + (ctx.targetDays.length > 10 ? ' (날짜가 많으면 응답이 잘릴 수 있습니다. 일부 날짜를 먼저 채운 뒤 "빈 날만"으로 나눠 생성해 보세요.)' : '');
     } finally {
       btn.disabled = false;
@@ -3930,6 +3968,7 @@ ${dayLines}
       renderImportPreview();
     } catch (err) {
       statusEl.textContent = `읽기 오류: ${err.message}`;
+      if (err.blocked) document.getElementById('impPasteBox').open = true;
     } finally {
       btn.disabled = false;
       btn.textContent = '✨ AI로 자동 정리하기';
@@ -4008,7 +4047,25 @@ ${dayLines}
   /* ==================== 영수증 사진 → 경비 자동 입력 ==================== */
   const EXPENSE_CATS = ['식비', '교통', '숙박', '관광', '쇼핑'];
   const RECEIPT_MAX_FILES = 5;
-  const CURRENCY_ALIASES = { RMB: 'CNY', CNH: 'CNY', YUAN: 'CNY', YEN: 'JPY', WON: 'KRW', NTD: 'TWD', NT: 'TWD', EURO: 'EUR', BAHT: 'THB', DONG: 'VND' };
+  const CURRENCY_ALIASES = {
+    RMB: 'CNY', CNH: 'CNY', YUAN: 'CNY', YEN: 'JPY', WON: 'KRW', NTD: 'TWD', NT: 'TWD', EURO: 'EUR', BAHT: 'THB', DONG: 'VND',
+    '元': 'CNY', '圆': 'CNY', '人民币': 'CNY', '人民幣': 'CNY', 'CN¥': 'CNY', 'RMB¥': 'CNY', '위안': 'CNY',
+    '円': 'JPY', '日元': 'JPY', '日圓': 'JPY', 'JP¥': 'JPY', '엔': 'JPY',
+    '美元': 'USD', '美金': 'USD', 'US$': 'USD', '$': 'USD', '달러': 'USD',
+    '港币': 'HKD', '港幣': 'HKD', '港元': 'HKD', 'HK$': 'HKD',
+    '新台币': 'TWD', '新臺幣': 'TWD', '新台幣': 'TWD', '台币': 'TWD', 'NT$': 'TWD',
+    '韩元': 'KRW', '韓元': 'KRW', '₩': 'KRW', '원': 'KRW',
+    '欧元': 'EUR', '歐元': 'EUR', '€': 'EUR', '英镑': 'GBP', '英鎊': 'GBP', '£': 'GBP',
+    '泰铢': 'THB', '泰銖': 'THB', '฿': 'THB', '越南盾': 'VND', '₫': 'VND', '新币': 'SGD', '新加坡元': 'SGD', 'S$': 'SGD'
+  };
+
+  /* ¥ 기호는 위안과 엔이 같이 쓰므로 여행지로 판단 (일본만 가는 여행이면 엔, 그 밖에는 위안) */
+  function yenSignCurrency(trip) {
+    const curs = trip.stops.filter(st => !st.isDomestic).map(st => guessCurrency(st.city, trip.fxCurrency));
+    if (curs.includes('CNY')) return 'CNY';
+    if (curs.includes('JPY') || trip.fxCurrency === 'JPY') return 'JPY';
+    return 'CNY';
+  }
   let receiptFiles = [];    // [{ name, mime, b64 }]
   let receiptDraft = null;  // [{ rec, dup, unsupported }]
 
@@ -4115,6 +4172,7 @@ ${dayLines}
 6. date는 영수증에 적힌 결제일을 YYYY-MM-DD로, 없으면 빈 문자열로 둡니다. 추측하지 않습니다.
 7. 글자가 흐려 합계를 확신할 수 없으면 unsure를 true로 둡니다.
 8. 카드번호, 승인번호, 전화번호 같은 개인정보는 적지 않습니다.
+9. 중국어(간체·번체) 영수증, 发票, 위챗페이·알리페이 결제 화면도 같은 방식으로 읽습니다. 合计·总计·实付·实收·应付·价税合计가 최종 금액이고, 找零(거스름돈)·优惠/折扣(할인)·小计(소계)는 amount가 아닙니다. ¥·￥·元은 중국에서는 CNY입니다. 가게 이름과 품목은 뜻이 통하게 한국어로 옮깁니다(예: 小笼包 → 샤오롱바오, 出租车 → 택시).
 반드시 순수 JSON 배열만 출력하세요 (설명 문장 금지):
 [{"title":"이치란 라멘 · 돈코츠 라멘 2, 맥주","store":"영수증에 적힌 원래 상호","category":"식비","currency":"JPY","amount":2980,"date":"2026-12-16","payment":"카드 또는 현금 또는 빈 문자열","unsure":false}]`;
     const user = `참고: 여행지 ${tripRouteLabel(trip)}${trip.startDate ? ', ' + trip.startDate + ' 출발 ' + trip.daysCount + '일' : ''}${used.length ? ', 주로 쓰는 통화 ' + used.join('/') : ''}
@@ -4143,8 +4201,8 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
       const amount = typeof r.amount === 'number' ? r.amount : parseFloat(f(r.amount).replace(/[^\d.]/g, ''));
       const title = f(r.title) || f(r.store);
       if (!title || !(amount > 0)) return;
-      const rawCur = f(r.currency).toUpperCase();
-      const currency = CURRENCY_ALIASES[rawCur] || rawCur;
+      const rawCur = f(r.currency).toUpperCase().replace(/\s/g, '');
+      const currency = (rawCur === '¥' || rawCur === '￥') ? yenSignCurrency(trip) : (CURRENCY_ALIASES[rawCur] || rawCur);
       const unsupported = !CURRENCIES[currency];
       const day = dayForDate(trip, f(r.date));
       const rec = {
@@ -4237,6 +4295,7 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
       renderReceiptPreview();
     } catch (err) {
       statusEl.textContent = `읽기 오류: ${err.message}`;
+      if (err.blocked) document.getElementById('rcPasteBox').open = true;
     } finally {
       btn.disabled = false;
       btn.textContent = '✨ 영수증 읽어서 정리하기';
