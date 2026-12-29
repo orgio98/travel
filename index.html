@@ -1224,6 +1224,17 @@
 </div>
 
 <!-- 설정 모달 -->
+<div class="modal-backdrop" id="confirmModal" style="z-index:3000;">
+  <div class="modal" style="max-width:360px;">
+    <h3 id="confirmTitle">확인</h3>
+    <div id="confirmText" style="font-size:0.9rem; line-height:1.55; white-space:pre-line;"></div>
+    <div class="modal-actions">
+      <button class="btn-sm" id="confirmNoBtn" onclick="finishConfirm(false)">취소</button>
+      <button class="btn-sm primary" id="confirmYesBtn" onclick="finishConfirm(true)">확인</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-backdrop" id="settingsModal">
   <div class="modal">
     <h3>⚙️ AI 추천 설정</h3>
@@ -4777,7 +4788,7 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
     document.getElementById('newIsDomestic').value = checkIsDomestic(dest) ? 'true' : 'false';
   }
 
-  function submitTripModal() {
+  async function submitTripModal() {
     const title = document.getElementById('newTitle').value.trim();
     const dest = document.getElementById('newDest').value.trim();
     const isDomestic = document.getElementById('newIsDomestic').value === 'true';
@@ -4800,7 +4811,7 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
       const trip = getCurrentTrip();
       if (daysRaw < trip.daysCount) {
         const overflow = trip.items.filter(x => x.day > daysRaw).length + trip.expenses.filter(x => x.day > daysRaw).length;
-        if (overflow > 0 && !confirm(`Day ${daysRaw} 이후의 일정·경비 ${overflow}건이 마지막 날(Day ${daysRaw})로 옮겨집니다. 계속할까요?`)) return;
+        if (overflow > 0 && !(await askConfirm('여행 일수 줄이기', `Day ${daysRaw} 이후의 일정·경비 ${overflow}건이 마지막 날(Day ${daysRaw})로 옮겨집니다. 계속할까요?`, '계속'))) return;
         trip.items.forEach(x => {
           if (x.day > daysRaw) {
             x.day = daysRaw;
@@ -4847,13 +4858,21 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
     showToast('새 여행이 생성되었습니다.');
   }
 
-  function deleteCurrentTrip() {
+  async function deleteCurrentTrip() {
     if (state.trips.length <= 1) {
       showToast('최소 1개의 여행 일정은 유지되어야 합니다.');
       return;
     }
     const trip = getCurrentTrip();
-    if (!confirm(`'${trip.title}' 일정을 삭제할까요?`)) return;
+    const inside = [
+      trip.items.length ? `일정 ${trip.items.length}개` : '',
+      trip.bookings.length ? `예약 ${trip.bookings.length}건` : '',
+      trip.tickets.length ? `교통·티켓 ${trip.tickets.length}건` : '',
+      trip.expenses.length ? `경비 ${trip.expenses.length}건` : ''
+    ].filter(Boolean).join(', ');
+    const ok = await askConfirm('여행 삭제', `'${trip.title}' 여행을 삭제할까요?\n${inside ? inside + '이(가) 함께 지워집니다.' : '아직 입력한 내용이 없는 여행입니다.'}`, '삭제', true);
+    if (!ok) return;
+    if (!state.trips.some(t => t.id === trip.id) || state.trips.length <= 1) return;
     snapshotForUndo();
     state.trips = state.trips.filter(t => t.id !== trip.id);
     state.currentTripId = state.trips[0].id;
@@ -6495,7 +6514,7 @@ JSON 배열만 출력하세요: [{"n":1,"name":"...","local":"...","category":"�
     try {
       const loaded = normalizeState(JSON.parse(await file.text()));
       if (!loaded) throw new Error('여행 데이터 형식이 올바르지 않습니다.');
-      if (!confirm(`백업 파일의 여행 ${loaded.trips.length}개로 현재 데이터를 덮어쓸까요?`)) return;
+      if (!(await askConfirm('백업 불러오기', `백업 파일의 여행 ${loaded.trips.length}개로 현재 데이터를 덮어쓸까요?`, '덮어쓰기', true))) return;
       closeModal('syncModal');
       replaceState(loaded, '백업 파일에서 불러왔습니다.');
     } catch (err) {
@@ -6504,7 +6523,32 @@ JSON 배열만 출력하세요: [{"n":1,"name":"...","local":"...","category":"�
   }
 
   /* ==================== 모달 ==================== */
+  /* 앱 안에서 띄우는 확인 창 (홈 화면에 추가한 앱에서는 브라우저 기본 확인 창이 뜨지 않는 경우가 있어 직접 만듦) */
+  let confirmResolve = null;
+  function askConfirm(title, text, yesLabel = '확인', danger = false) {
+    if (confirmResolve) finishConfirm(false);
+    document.getElementById('confirmTitle').textContent = title;
+    document.getElementById('confirmText').textContent = text;
+    const yes = document.getElementById('confirmYesBtn');
+    yes.textContent = yesLabel;
+    yes.style.background = danger ? 'var(--danger)' : '';
+    yes.style.borderColor = danger ? 'var(--danger)' : '';
+    document.getElementById('confirmModal').classList.add('open');
+    document.getElementById('confirmNoBtn').focus();   // 실수로 Enter를 눌러도 취소 쪽
+    return new Promise(resolve => { confirmResolve = resolve; });
+  }
+  function finishConfirm(ok) {
+    document.getElementById('confirmModal').classList.remove('open');
+    const done = confirmResolve;
+    confirmResolve = null;
+    if (done) done(ok);
+  }
+
   function closeModal(id) {
+    if (id === 'confirmModal') {
+      finishConfirm(false);     // 바깥을 누르거나 Esc로 닫으면 취소
+      return;
+    }
     if (id === 'photoPickModal') {
       finishPhotoPick(false);   // 바깥을 누르거나 Esc로 닫으면 취소로 처리
       return;
@@ -6519,6 +6563,7 @@ JSON 배열만 출력하세요: [{"n":1,"name":"...","local":"...","category":"�
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
+      if (confirmResolve) { finishConfirm(false); return; }   // 확인 창이 떠 있으면 그것만 닫음
       document.querySelectorAll('.modal-backdrop.open').forEach(m => closeModal(m.id));
     }
   });
