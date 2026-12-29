@@ -752,7 +752,9 @@
       </div>
 
       <button class="btn-sm primary" style="width:100%; padding:10px; margin-bottom:8px;" onclick="openPlanModal()">🤖 AI로 날짜별 일정 짜기 (도착·출발 시간 반영)</button>
-      <button class="btn-sm" style="width:100%; padding:10px; margin-bottom:12px;" id="importPlacesBtn" onclick="importVisitedPlaces()" title="방문 장소 앱에서 기록한 곳 중 이 여행 기간에 해당하는 곳을 사진과 함께 날짜별 일정에 추가합니다">📍 방문 기록·사진 가져오기 (방문 장소 앱 → 일정)</button>
+      <button class="btn-sm" style="width:100%; padding:10px; margin-bottom:8px;" id="importPlacesBtn" onclick="importVisitedPlaces()" title="방문 장소 앱에서 기록한 곳 중 이 여행 기간에 해당하는 곳을 사진과 함께 날짜별 일정에 추가합니다">📍 방문 기록·사진 가져오기 (방문 장소 앱 → 일정)</button>
+      <button class="btn-sm" style="width:100%; padding:10px; margin-bottom:4px;" id="photoMetaBtn" onclick="pickPhotoMeta()" title="사진에 기록된 촬영 날짜·시각·위치를 읽어 날짜별 일정으로 넣습니다">🖼️ 사진으로 일정 넣기 (촬영 날짜·시각·위치 자동)</button>
+      <div class="hint" id="photoMetaStatus" style="margin:0 2px 12px;">여러 장을 한 번에 고르면 촬영 시각 순으로 해당 날짜에 들어갑니다.</div>
 
       <div class="day-toolbar">
         <div class="day-tabs" id="dayTabs"></div>
@@ -1230,9 +1232,14 @@
       <input type="password" id="geminiKeyInput" placeholder="AIzaSy..." />
       <div class="hint">
         • Google AI Studio 무료 키를 입력하면 AI 추천·일정 짜기·영수증/예약 자동 입력이 앱 안에서 실행됩니다.<br/>
-        • 무료로 쓸 수 있는 최신 모델(Gemini 4 Hydrogen → 3.8 Flash → 3.5 Flash-Lite)을 차례로 시도하고, 한도를 넘으면 다음 모델로 넘어갑니다.<br/>
+        • 무료로 쓸 수 있는 모델을 차례로 시도하고, 한도를 넘거나 서버가 혼잡하면 다음 모델로 넘어갑니다.<br/>
+        • 일주일에 한 번 Google의 모델 목록을 확인해, 새 Flash·Flash-Lite 모델은 자동으로 넣고 없어진 모델은 뺍니다.<br/>
         • 무료 키는 Google 실시간 검색 기반 추천이 제공되지 않아 AI 지식 기반으로 동작하며, 보낸 내용이 Google의 제품 개선에 쓰일 수 있습니다.<br/>
         • 현재 기기(localStorage)에만 저장됩니다.
+      </div>
+      <div class="hint" style="margin-top:8px; color:var(--text);">
+        <span id="modelStatus"></span>
+        <button type="button" class="btn-sm" style="margin-left:4px;" id="modelRefreshBtn" onclick="refreshModelListNow()">🔄 지금 확인</button>
       </div>
     </div>
     <label style="display:flex; align-items:center; gap:7px; font-size:0.82rem; font-weight:600; cursor:pointer;">
@@ -1240,6 +1247,11 @@
       관광 일정에 장소 사진 표시 (위키백과)
     </label>
     <div class="hint">사진 파일은 저장하지 않고 주소만 저장하므로 용량을 거의 쓰지 않습니다.</div>
+    <label style="display:flex; align-items:center; gap:7px; font-size:0.82rem; font-weight:600; cursor:pointer; margin-top:10px;">
+      <input type="checkbox" id="photoAiNamesChk" style="width:17px; height:17px; accent-color:var(--primary);" checked />
+      사진으로 일정 넣을 때 AI로 장소 이름 찾기
+    </label>
+    <div class="hint">켜 두면 작게 줄인 사진과 촬영 위치를 Google AI(내 Gemini 키)에 보내 장소 이름을 알아냅니다. 끄면 위치의 주소로만 이름을 붙입니다.</div>
     <div class="hint" id="storageUsage" style="margin-top:10px; color:var(--text);"></div>
     <div class="modal-actions">
       <button class="btn-sm" onclick="closeModal('settingsModal')">닫기</button>
@@ -1288,6 +1300,7 @@
 
 <!-- 일정 카드의 📷 버튼이 여는 사진 선택 (휴대폰: 카메라 / 사진 보관함) -->
 <input type="file" id="myPhotoFile" accept="image/*" style="display:none;" onchange="onMyPhotoChosen(this)" />
+<input type="file" id="photoMetaFile" accept="image/*" multiple style="display:none;" onchange="onPhotoMetaChosen(this)" />
 
 <div class="status-toast" id="toast"></div>
 
@@ -1458,6 +1471,7 @@
   /* ==================== 상태 ==================== */
   let state = { currentTripId: null, selectedDay: 1, activeMainTab: 'itinerary', trips: [] };
   let settings = { geminiApiKey: '', gistToken: '', gistId: '' };
+  const SHOT_KEY_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
   let recOpen = true;
   const recCache = new Map();
@@ -1612,7 +1626,9 @@
           ...(x.placePhotoPick === 2 ? { placePhotoPick: 2 } : {}),
           /* 직접 넣은 사진: 사진 자체는 기기 보관소(와 비공개 Gist)에 두고 여기에는 번호만 남김 */
           ...(SAFE_ID_RE.test(str(x.myPhoto)) ? { myPhoto: str(x.myPhoto), ...(/^[0-9a-f]{8,64}$/i.test(str(x.myPhotoGist)) ? { myPhotoGist: str(x.myPhotoGist) } : {}) } : {}),
-          ...(str(x.localName).trim() ? { localName: str(x.localName).trim().slice(0, 80) } : {})
+          ...(str(x.localName).trim() ? { localName: str(x.localName).trim().slice(0, 80) } : {}),
+          /* 사진의 촬영 정보로 만든 항목이면 그 촬영 시각 (같은 사진을 두 번 넣지 않게 함) */
+          ...(SHOT_KEY_RE.test(str(x.shot)) ? { shot: str(x.shot) } : {})
         };
       }),
       /* 이미 가져온 방문 기록 id (일정에서 지워도 다시 들어오지 않게 함) */
@@ -1707,6 +1723,10 @@
         autoSync: savedSettings.autoSync !== false,
         syncedRev: typeof savedSettings.syncedRev === 'number' ? savedSettings.syncedRev : null,
         showPhotos: savedSettings.showPhotos !== false,
+        photoAiNames: savedSettings.photoAiNames !== false,
+        ...(normalizeModelList(savedSettings.modelList) ? { modelList: normalizeModelList(savedSettings.modelList) } : {}),
+        modelOff: normalizeModelOff(savedSettings.modelOff),
+        ...(Number(savedSettings.modelListTried) > 0 ? { modelListTried: Number(savedSettings.modelListTried) } : {}),
         ...(Number(savedSettings.groundingOffUntil) > 0 ? { groundingOffUntil: Number(savedSettings.groundingOffUntil) } : {})
       };
     }
@@ -3202,7 +3222,9 @@ local에는 현지 간판과 지도에 쓰이는 문자 그대로의 정식 이�
 
   const GEMINI_BLOCKED_MSG = 'Google AI에 연결하지 못했습니다. 중국 본토·홍콩처럼 Google AI가 지원되지 않거나 막힌 곳에서는 이 기능이 동작하지 않습니다. 로밍 데이터로 바꿔 다시 시도하거나, 아래 "다른 AI 앱으로 처리하기"를 이용해 주세요.';
 
-  const GEMINI_TIMEOUT_MS = 60000;
+  const GEMINI_TIMEOUT_MS = 45000;        // 모델 하나를 기다리는 최대 시간
+  const GEMINI_TOTAL_MS = 120000;         // 전체 시도에 쓰는 최대 시간
+  const GEMINI_BUSY_WAIT_MS = 3000;       // 서버 혼잡(503) 응답 뒤 같은 모델을 다시 부르기 전 대기
 
   async function callGeminiOnce(model, promptObj, useSearchGrounding, maxTokens = 8192, plainThinking = false) {
     if (!navigator.onLine) {
@@ -3211,17 +3233,18 @@ local에는 현지 간판과 지도에 쓰이는 문자 그대로의 정식 이�
       throw err;
     }
     const isGemini4 = /^gemini-4/.test(model);
+    const hasThinkingLevel = /^gemini-(3|4)/.test(model);
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     const payload = {
       contents: [{ parts: [{ text: `${promptObj.system}\n\n${promptObj.user}` }, ...(promptObj.extraParts || [])] }],
       /* 사고(thinking) 토큰도 출력 한도에 포함되므로 넉넉히 잡아 JSON이 중간에 잘리지 않게 함 */
       generationConfig: { maxOutputTokens: Math.max(maxTokens, 24000) }
     };
-    if (isGemini4) {
-      /* Gemini 4는 temperature를 쓰지 않고 사고 수준으로 조절한다. 기본값(HIGH)은 목록 만들기에 필요 이상으로 느려서 LOW로 낮춤 */
-      if (!plainThinking) payload.generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
-    } else {
-      payload.generationConfig.temperature = 0.4;
+    /* 목록 만들기·영수증 읽기에는 깊은 사고가 필요 없으므로 사고 수준을 LOW로 낮춰 응답을 빠르게 함.
+       (기본값은 Gemini 4가 HIGH, 3.x Flash가 MEDIUM이라 혼잡할 때 시간 제한에 걸리기 쉬움) */
+    if (hasThinkingLevel && !plainThinking) payload.generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+    if (!isGemini4) {
+      payload.generationConfig.temperature = 0.4;   // Gemini 4는 temperature를 쓰지 않음
     }
 
     if (useSearchGrounding) {
@@ -3258,7 +3281,7 @@ local에는 현지 간판과 지도에 쓰이는 문자 그대로의 정식 이�
       const errData = await res.json().catch(() => ({}));
       const msg = (errData.error && errData.error.message) || `HTTP ${res.status}`;
       /* 사고 수준 지정이 거부되면 그 설정만 빼고 같은 모델로 한 번 더 */
-      if (res.status === 400 && isGemini4 && !plainThinking && /thinking/i.test(msg)) {
+      if (res.status === 400 && hasThinkingLevel && !plainThinking && /thinking/i.test(msg)) {
         return callGeminiOnce(model, promptObj, useSearchGrounding, maxTokens, true);
       }
       const blocked = /location is not supported/i.test(msg);   // Google AI 미지원 지역(중국 본토·홍콩 등)
@@ -3336,14 +3359,141 @@ local에는 현지 간판과 지도에 쓰이는 문자 그대로의 정식 이�
      - gemini-3.5-flash-lite: 최신 Flash-Lite (가장 가볍고 빠름)
      한도 초과·모델 미지원 등으로 실패하면 다음 모델로 넘어간다. */
   const GEMINI_MODELS = {
-    quality: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'],   // 일정 짜기·장소 추천
-    extract: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen']    // 영수증·예약서 읽기 (횟수가 많아 한도가 넉넉한 쪽부터)
+    /* 뒤쪽의 3.6 Flash·3.1 Flash-Lite는 한 세대 전 무료 모델로, 최신 모델이 혼잡(503)할 때를 위한 예비 */
+    quality: ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.1-flash-lite'],   // 일정 짜기·장소 추천
+    extract: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen']    // 영수증·예약서 읽기 (횟수가 많아 한도가 넉넉한 쪽부터)
   };
   const GEMINI_GROUNDED_MODEL = 'gemini-3.5-flash-lite';
   const GEMINI_MODEL_NAMES = {
-    'gemini-4-hydrogen': 'Gemini 4 Hydrogen', 'gemini-3.8-flash': 'Gemini 3.8 Flash', 'gemini-3.5-flash-lite': 'Gemini 3.5 Flash-Lite'
+    'gemini-4-hydrogen': 'Gemini 4 Hydrogen', 'gemini-3.8-flash': 'Gemini 3.8 Flash', 'gemini-3.5-flash-lite': 'Gemini 3.5 Flash-Lite',
+    'gemini-3.6-flash': 'Gemini 3.6 Flash', 'gemini-3.1-flash-lite': 'Gemini 3.1 Flash-Lite'
   };
   const GROUNDING_RETRY_MS = 24 * 60 * 60 * 1000;
+
+  /* ---- 모델 목록 자동 갱신 ----
+     Google이 모델을 새로 내거나 없애도 앱 파일을 고치지 않아도 되도록, 일주일에 한 번 내 키로 쓸 수 있는 모델 목록을 받아 둔다.
+     · 목록에 없는 모델은 순서에서 빼고, 새로 나온 정식 Flash / Flash-Lite 모델은 버전이 높은 순으로 넣는다.
+     · 목록에는 '무료인지'가 나오지 않으므로, 불러 봤을 때 "이 모델은 무료 한도가 0" 또는 "없는 모델"이라고 답한 모델은 일주일 동안 건너뛴다.
+     · Flash 계열이 아닌 전혀 새로운 이름의 모델은 유료 전용일 수 있어 자동으로 넣지 않는다. */
+  const MODEL_LIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const MODEL_LIST_RETRY_MS = 6 * 60 * 60 * 1000;
+  const MODEL_OFF_MS = 7 * 24 * 60 * 60 * 1000;
+  const MODEL_ID_RE = /^gemini-[a-z0-9.\-]{1,50}$/;
+  const MODEL_SKIP_RE = /preview|exp|tts|image|audio|live|embedding|latest|robotics|computer|learn|-\d{3}$|\d{2}-\d{2}/;
+
+  function normalizeModelList(raw) {
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.ids)) return null;
+    const ids = [...new Set(raw.ids.map(str).filter(id => MODEL_ID_RE.test(id)))].slice(0, 80);
+    if (ids.length === 0) return null;
+    const names = {};
+    ids.forEach(id => { const n = str(raw.names && raw.names[id]).trim().slice(0, 40); if (n) names[id] = n; });
+    return { at: Number(raw.at) > 0 ? Number(raw.at) : 0, ids, names };
+  }
+  function normalizeModelOff(raw) {
+    const out = {};
+    if (raw && typeof raw === 'object') {
+      Object.keys(raw).slice(0, 40).forEach(id => { if (MODEL_ID_RE.test(id) && Number(raw[id]) > Date.now()) out[id] = Number(raw[id]); });
+    }
+    return out;
+  }
+  function parseFlashModel(id) {
+    const m = /^gemini-(\d+)(?:\.(\d+))?-flash(-lite)?$/.exec(id);
+    return m ? { ver: Number(m[1]) * 1000 + Number(m[2] || 0), lite: !!m[3] } : null;
+  }
+  function modelDisplayName(id) {
+    return GEMINI_MODEL_NAMES[id] || (settings.modelList && settings.modelList.names[id]) || id;
+  }
+  /* 지금 시도할 모델 순서. kind: 'quality'(일정·추천) | 'extract'(영수증·예약서·사진) */
+  function activeModelChain(kind) {
+    const base = GEMINI_MODELS[kind];
+    let ids = base;
+    const ml = settings.modelList;
+    if (ml && ml.ids.length) {
+      const avail = new Set(ml.ids);
+      const pool = [...new Set([...base.filter(id => avail.has(id)), ...ml.ids.filter(parseFlashModel)])];
+      const newest = (a, b) => parseFlashModel(b).ver - parseFlashModel(a).ver;
+      const flash = pool.filter(id => { const f = parseFlashModel(id); return f && !f.lite; }).sort(newest).slice(0, 3);
+      const lite = pool.filter(id => { const f = parseFlashModel(id); return f && f.lite; }).sort(newest).slice(0, 2);
+      const others = pool.filter(id => !parseFlashModel(id));
+      const chain = kind === 'quality'
+        ? [...others, ...flash.slice(0, 1), ...lite.slice(0, 1), ...flash.slice(1), ...lite.slice(1)]
+        : [...flash.slice(0, 1), ...lite.slice(0, 1), ...flash.slice(1), ...lite.slice(1), ...others];
+      if (chain.length) ids = chain;
+    }
+    const off = settings.modelOff || {};
+    const on = ids.filter(id => !(Number(off[id]) > Date.now()));
+    return on.length ? on : ids;
+  }
+  function groundedModel() {
+    return activeModelChain('extract').find(id => { const f = parseFlashModel(id); return f && f.lite; }) || GEMINI_GROUNDED_MODEL;
+  }
+
+  let modelListJob = null;
+  /* 모델 목록을 받아 옴. force가 아니면 일주일에 한 번만(실패하면 6시간 뒤 다시) */
+  function refreshModelList(force = false) {
+    if (!settings.geminiApiKey || !navigator.onLine) return Promise.resolve(false);
+    const ml = settings.modelList;
+    if (!force) {
+      if (ml && Date.now() - ml.at < MODEL_LIST_TTL_MS) return Promise.resolve(false);
+      if (Date.now() - (Number(settings.modelListTried) || 0) < MODEL_LIST_RETRY_MS) return Promise.resolve(false);
+    }
+    if (modelListJob) return modelListJob;
+    modelListJob = (async () => {
+      settings.modelListTried = Date.now();
+      saveSettingsToStorage();
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6000);
+      try {
+        const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000', {
+          headers: { 'x-goog-api-key': settings.geminiApiKey }, signal: ctrl.signal
+        });
+        if (!res.ok) return false;
+        const data = await res.json();
+        const ids = [];
+        const names = {};
+        (Array.isArray(data && data.models) ? data.models : []).forEach(m => {
+          const id = str(m && m.name).replace(/^models\//, '');
+          if (!MODEL_ID_RE.test(id) || MODEL_SKIP_RE.test(id)) return;
+          if (!Array.isArray(m.supportedGenerationMethods) || !m.supportedGenerationMethods.includes('generateContent')) return;
+          ids.push(id);
+          names[id] = str(m.displayName);
+        });
+        const list = normalizeModelList({ at: Date.now(), ids, names });
+        if (!list) return false;
+        settings.modelList = list;
+        saveSettingsToStorage();
+        return true;
+      } catch (e) {
+        return false;
+      } finally {
+        clearTimeout(timer);
+        modelListJob = null;
+      }
+    })();
+    return modelListJob;
+  }
+  function renderModelStatus() {
+    const el = document.getElementById('modelStatus');
+    if (!el) return;
+    const chain = activeModelChain('quality').map(modelDisplayName).join(' → ');
+    const ml = settings.modelList;
+    const when = ml && ml.at ? new Date(ml.at) : null;
+    el.textContent = `지금 쓰는 모델 순서: ${chain} ` + (when
+      ? `(Google 목록 확인 ${when.getMonth() + 1}/${when.getDate()})`
+      : '(Google 목록을 아직 확인하지 못해 기본 순서를 씁니다)');
+  }
+  async function refreshModelListNow() {
+    const key = document.getElementById('geminiKeyInput').value.trim();
+    if (!key) { showToast('Gemini API 키를 먼저 입력해 주세요.'); return; }
+    if (key !== settings.geminiApiKey) { settings.geminiApiKey = key; saveSettingsToStorage(); }
+    const btn = document.getElementById('modelRefreshBtn');
+    btn.disabled = true;
+    settings.modelOff = {};
+    const ok = await refreshModelList(true);
+    btn.disabled = false;
+    renderModelStatus();
+    showToast(ok ? '모델 목록을 새로 확인했습니다.' : '모델 목록을 받지 못했습니다. 키와 인터넷 연결을 확인해 주세요. (기존 순서를 그대로 씁니다)');
+  }
 
   /* Google 검색 기반(grounding)은 무료 키에서는 제공되지 않는다. 한 번 거절되면 하루 동안은 시도하지 않아
      매번 실패하는 요청으로 시간과 무료 횟수를 쓰지 않게 한다 (유료 키로 바꾸면 다음 날부터 다시 시도) */
@@ -3354,18 +3504,30 @@ local에는 현지 간판과 지도에 쓰이는 문자 그대로의 정식 이�
   /* 검색 기반 → JSON 모드(모델 순서대로)로 시도. 응답이 깨졌거나 transform이 거부하면 다음 단계로 넘어감.
      onProgress: 지금 어느 모델에 요청 중인지 화면에 알림. 전부 실패하면 모델별 실패 이유를 오류에 함께 담음 */
   async function geminiJsonArray(promptObj, transform, maxTokens, useGrounding = true, onProgress = null) {
+    await refreshModelList();   // 목록이 오래됐을 때만 실제로 받아 옴 (최대 6초)
     const attempts = [
-      ...((useGrounding && groundingAllowed()) ? [{ model: GEMINI_GROUNDED_MODEL, grounded: true }] : []),
-      ...GEMINI_MODELS[useGrounding ? 'quality' : 'extract'].map(model => ({ model, grounded: false }))
+      ...((useGrounding && groundingAllowed()) ? [{ model: groundedModel(), grounded: true }] : []),
+      ...activeModelChain(useGrounding ? 'quality' : 'extract').map(model => ({ model, grounded: false }))
     ];
     const trail = [];
     const plainStatuses = [];   // 검색 기반이 아닌 시도들의 HTTP 상태
     let lastErr = new Error('AI 응답을 받지 못했습니다.');
+    const startedAt = Date.now();
     for (const a of attempts) {
-      const name = (GEMINI_MODEL_NAMES[a.model] || a.model) + (a.grounded ? ' (Google 검색 기반)' : '');
+      if (Date.now() - startedAt > GEMINI_TOTAL_MS) break;   // 너무 오래 붙잡지 않음
+      const name = modelDisplayName(a.model) + (a.grounded ? ' (Google 검색 기반)' : '');
       if (onProgress) onProgress(`${name}에 요청 중...`);
       try {
-        const data = await callGeminiOnce(a.model, promptObj, a.grounded, maxTokens);
+        let data;
+        try {
+          data = await callGeminiOnce(a.model, promptObj, a.grounded, maxTokens);
+        } catch (busy) {
+          /* 503·500은 Google 서버의 일시적 혼잡: 잠깐 쉬고 같은 모델을 한 번 더 */
+          if (busy.status !== 503 && busy.status !== 500) throw busy;
+          if (onProgress) onProgress(`${name}이(가) 혼잡해서 잠시 뒤 다시 요청합니다...`);
+          await new Promise(resolve => setTimeout(resolve, GEMINI_BUSY_WAIT_MS));
+          data = await callGeminiOnce(a.model, promptObj, a.grounded, maxTokens);
+        }
         if (a.grounded && settings.groundingOffUntil) {
           delete settings.groundingOffUntil;
           saveSettingsToStorage();
@@ -3380,11 +3542,16 @@ local에는 현지 간판과 지도에 쓰이는 문자 그대로의 정식 이�
         const result = transform(extractJsonArray(rawText));
         const gm = cand.groundingMetadata;
         const isGrounded = a.grounded && !!(gm && gm.webSearchQueries && gm.webSearchQueries.length);
-        return { result, isGrounded, model: GEMINI_MODEL_NAMES[a.model] || a.model };
+        return { result, isGrounded, model: modelDisplayName(a.model) };
       } catch (e) {
         lastErr = e;
         trail.push(`${name}: ${e.status ? e.status + ' ' : ''}${str(e.message).replace(/\s+/g, ' ').slice(0, 140)}`);
-        if (!a.grounded) plainStatuses.push(e.status || 0);
+        if (!a.grounded) plainStatuses.push(e.timeout ? 'timeout' : (e.status || 0));
+        /* 없는 모델이거나 무료 한도가 0인 모델은 일주일 동안 건너뜀 */
+        if (!a.grounded && (e.status === 404 || (e.status === 429 && /limit:\s*0\b/.test(str(e.message))))) {
+          settings.modelOff = { ...(settings.modelOff || {}), [a.model]: Date.now() + MODEL_OFF_MS };
+          saveSettingsToStorage();
+        }
         if (e.offline || e.blocked || e.status === 401 || /API key/i.test(e.message)) break;
         if (a.grounded && e.status) {
           settings.groundingOffUntil = Date.now() + GROUNDING_RETRY_MS;
@@ -3396,11 +3563,14 @@ local에는 현지 간판과 지도에 쓰이는 문자 그대로의 정식 이�
     /* 검색 기반 시도는 무료 키에서 늘 거절되므로 원인 설명에서는 뺌 */
     const tried = trail.filter(t => !t.includes('(Google 검색 기반)'));
     const allQuota = plainStatuses.length > 0 && plainStatuses.every(st => st === 429);
+    const allBusy = plainStatuses.length > 0 && plainStatuses.every(st => st === 503 || st === 500 || st === 'timeout');
     const head = allQuota
       ? '무료 사용 한도를 넘었습니다. 잠시 뒤(분당 한도) 또는 내일(하루 한도) 다시 시도해 주세요.'
-      : (/API key/i.test(lastErr.message) || lastErr.status === 401
-        ? 'Gemini API 키가 올바르지 않습니다. [⚙️ 설정]에서 키를 확인해 주세요.'
-        : 'AI가 답하지 못했습니다.');
+      : (allBusy
+        ? 'Google AI 서버가 지금 혼잡해서 답을 받지 못했습니다. 앱이나 키의 문제가 아니니 1~2분 뒤 다시 눌러 주세요.'
+        : (/API key/i.test(lastErr.message) || lastErr.status === 401
+          ? 'Gemini API 키가 올바르지 않습니다. [⚙️ 설정]에서 키를 확인해 주세요.'
+          : 'AI가 답하지 못했습니다.'));
     const err = new Error(`${head} [시도 내역] ${(tried.length ? tried : trail).join(' / ')}`);
     err.status = lastErr.status;
     throw err;
@@ -4847,14 +5017,20 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
   function openSettingsModal() {
     document.getElementById('geminiKeyInput').value = settings.geminiApiKey || '';
     document.getElementById('showPhotosChk').checked = settings.showPhotos !== false;
+    document.getElementById('photoAiNamesChk').checked = settings.photoAiNames !== false;
+    renderModelStatus();
     document.getElementById('storageUsage').textContent = storageUsageText();
     document.getElementById('settingsModal').classList.add('open');
   }
 
   function saveSettings() {
+    const keyChanged = settings.geminiApiKey !== document.getElementById('geminiKeyInput').value.trim();
     settings.geminiApiKey = document.getElementById('geminiKeyInput').value.trim();
     settings.showPhotos = document.getElementById('showPhotosChk').checked;
+    settings.photoAiNames = document.getElementById('photoAiNamesChk').checked;
+    if (keyChanged) { delete settings.modelListTried; settings.modelOff = {}; }
     saveSettingsToStorage();
+    if (keyChanged) refreshModelList(true);
     render();
     recCache.clear();
     updateRecButtonLabel();
@@ -5340,6 +5516,349 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
     }
     if (!out.startsWith('data:image/jpeg')) throw new Error('사진을 변환하지 못했습니다.');
     return out;
+  }
+
+  /* ==================== 사진의 촬영 정보(EXIF)로 일정 넣기 ==================== */
+  const PHOTO_META_MAX = 40;          // 한 번에 읽는 사진 수
+  const PHOTO_GROUP_MIN = 30;         // 이 시간(분) 안에 이어 찍은 사진은 한 곳으로 묶음
+  const PHOTO_GROUP_KM = 0.3;         // 단, 이만큼 넘게 떨어져 있으면 다른 곳으로 봄
+
+  /* JPEG 안의 EXIF에서 촬영 날짜·시각(현지 시각)과 위치를 꺼냄. 없으면 빈 객체, JPEG가 아니면 null */
+  function parseExif(buf) {
+    const v = new DataView(buf);
+    if (v.byteLength < 12 || v.getUint16(0) !== 0xFFD8) return null;
+    let p = 2;
+    while (p + 4 <= v.byteLength) {
+      if (v.getUint8(p) !== 0xFF) break;
+      const marker = v.getUint8(p + 1);
+      if (marker === 0xDA || marker === 0xD9) break;
+      const len = v.getUint16(p + 2);
+      if (len < 2) break;
+      if (marker === 0xE1 && p + 10 <= v.byteLength && v.getUint32(p + 4) === 0x45786966 && v.getUint16(p + 8) === 0) {
+        try { return parseExifTiff(v, p + 10, Math.min(v.byteLength, p + 2 + len)); } catch (e) { return {}; }
+      }
+      p += 2 + len;
+    }
+    return {};
+  }
+  function parseExifTiff(v, base, end) {
+    const order = v.getUint16(base);
+    const le = order === 0x4949;
+    if (!le && order !== 0x4D4D) return {};
+    const u16 = o => v.getUint16(o, le);
+    const u32 = o => v.getUint32(o, le);
+    const inside = (o, n) => o >= base && o + n <= end;
+    const readIfd = off => {
+      const out = new Map();
+      const at = base + off;
+      if (!inside(at, 2)) return out;
+      const n = Math.min(u16(at), 200);
+      for (let i = 0; i < n; i++) {
+        const e = at + 2 + i * 12;
+        if (!inside(e, 12)) break;
+        out.set(u16(e), { type: u16(e + 2), count: u32(e + 4), valOff: e + 8 });
+      }
+      return out;
+    };
+    const ascii = ent => {
+      if (!ent || ent.type !== 2 || ent.count > 64) return '';
+      const at = ent.count <= 4 ? ent.valOff : base + u32(ent.valOff);
+      if (!inside(at, ent.count)) return '';
+      let out = '';
+      for (let i = 0; i < ent.count; i++) {
+        const c = v.getUint8(at + i);
+        if (!c) break;
+        out += String.fromCharCode(c);
+      }
+      return out;
+    };
+    const rationals = (ent, n) => {
+      if (!ent || ent.type !== 5 || ent.count < n) return null;
+      const at = base + u32(ent.valOff);
+      if (!inside(at, n * 8)) return null;
+      const out = [];
+      for (let i = 0; i < n; i++) {
+        const den = u32(at + i * 8 + 4);
+        out.push(den ? u32(at + i * 8) / den : NaN);
+      }
+      return out;
+    };
+    const ifd0 = readIfd(u32(base + 4));
+    const sub = tag => { const e = ifd0.get(tag); return e && (e.type === 4 || e.type === 13) ? readIfd(u32(e.valOff)) : new Map(); };
+    const exif = sub(0x8769);
+    const gps = sub(0x8825);
+    const out = {};
+    const m = /^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2})/.exec(ascii(exif.get(0x9003)) || ascii(exif.get(0x9004)) || ascii(ifd0.get(0x0132)));
+    if (m && +m[1] >= 1990 && +m[2] >= 1 && +m[2] <= 12 && +m[3] >= 1 && +m[3] <= 31 && +m[4] <= 23 && +m[5] <= 59) {
+      out.date = `${m[1]}-${m[2]}-${m[3]}`;
+      out.time = `${m[4]}:${m[5]}`;
+    }
+    const degrees = (ent, refEnt, negative) => {
+      const r = rationals(ent, 3);
+      if (!r) return null;
+      const val = r[0] + r[1] / 60 + r[2] / 3600;
+      if (!isFinite(val)) return null;
+      return ascii(refEnt).toUpperCase().startsWith(negative) ? -val : val;
+    };
+    const lat = degrees(gps.get(2), gps.get(1), 'S');
+    const lng = degrees(gps.get(4), gps.get(3), 'W');
+    if (lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0)) {
+      out.lat = lat;
+      out.lng = lng;
+    }
+    return out;
+  }
+
+  function kmBetween(a, b) {
+    const rad = x => x * Math.PI / 180;
+    const h = Math.sin(rad(b.lat - a.lat) / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lng - a.lng) / 2) ** 2;
+    return 6371 * 2 * Math.asin(Math.sqrt(h));
+  }
+
+  /* 좌표 → 주소 (OpenStreetMap). 실패하면 null */
+  async function reverseGeocode(lat, lng) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    try {
+      const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=ko&lat=${lat.toFixed(6)}&lon=${lng.toFixed(6)}`, { signal: ctrl.signal });
+      if (!res.ok) return null;
+      const d = await res.json();
+      const a = (d && d.address) || {};
+      const area = str(a.suburb || a.neighbourhood || a.quarter || a.city_district || a.town || a.village || a.city || '').trim();
+      const road = str(a.road || a.pedestrian || '').trim();
+      const name = str(d && d.name).trim();
+      return {
+        name: (name && name !== road ? name : '').slice(0, 60),
+        near: [road, area].filter(Boolean).join(', ').slice(0, 80),
+        full: str(d && d.display_name).split(',').slice(0, 5).join(',').trim().slice(0, 160)
+      };
+    } catch (e) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function shrinkDataUrl(dataUrl, side, quality) {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('사진을 읽을 수 없습니다.'));
+      el.src = dataUrl;
+    });
+    const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', quality);
+  }
+
+  function buildPhotoNamePrompt(trip, groups) {
+    const lines = groups.map((g, i) => {
+      const city = stopForItem(trip, { day: g.day, time: g.time }).city;
+      return `${i + 1}번 사진 — 촬영: Day ${g.day} ${g.time}, 여행 도시: ${city}`
+        + (g.lat !== undefined ? `, 좌표: ${g.lat.toFixed(5)},${g.lng.toFixed(5)}` : ', 좌표: 없음')
+        + (g.geo ? `, 좌표의 주소: ${g.geo.full}${g.geo.name ? ` (지도상 이름: ${g.geo.name})` : ''}` : '');
+    }).join('\n');
+    return {
+      system: `당신은 여행 사진이 찍힌 장소를 알아내는 도우미입니다. 첨부된 사진은 아래 목록과 같은 순서입니다.
+사진에 보이는 것(건물·간판·음식·풍경)과 좌표·주소를 함께 보고 각 사진의 장소를 판단하세요.
+규칙:
+- name: 한국 여행자가 알아볼 장소 이름(한국어). 예: "오도리 공원", "스프카레 가라쿠".
+- 확신이 없으면 이름을 지어내지 말고, 주소의 동네·거리 이름으로 "○○ 부근"처럼 쓰고 sure를 false로 하세요.
+- local: 해외라면 현지 지도에서 검색되는 현지어 표기(한자·가나·현지 문자). 모르면 빈 문자열.
+- category: "관광", "맛집", "카페", "쇼핑", "숙소/이동" 중 하나.
+- memo: 사진에서 알 수 있는 것을 한국어 한 줄로(20자 안팎). 없으면 빈 문자열.
+JSON 배열만 출력하세요: [{"n":1,"name":"...","local":"...","category":"관광","memo":"...","sure":true}]`,
+      user: lines
+    };
+  }
+  function normalizePhotoNames(list) {
+    const out = new Map();
+    (Array.isArray(list) ? list : []).forEach(x => {
+      const n = Number(x && x.n);
+      const name = str(x && x.name).trim().slice(0, 60);
+      if (!Number.isInteger(n) || n < 1 || !name) return;
+      out.set(n, {
+        name,
+        local: str(x.local).trim().slice(0, 80),
+        category: ['관광', '맛집', '카페', '쇼핑', '숙소/이동'].includes(str(x.category)) ? str(x.category) : '관광',
+        memo: str(x.memo).trim().slice(0, 60),
+        sure: x.sure !== false
+      });
+    });
+    if (out.size === 0) throw new Error('장소 이름이 비어 있습니다.');
+    return out;
+  }
+
+  function pickPhotoMeta() {
+    if (!getCurrentTrip()) return;
+    const input = document.getElementById('photoMetaFile');
+    input.value = '';
+    input.click();
+  }
+
+  async function onPhotoMetaChosen(inputEl) {
+    const all = [...(inputEl.files || [])].filter(f => /^image\//.test(f.type));
+    inputEl.value = '';
+    const trip = getCurrentTrip();
+    if (!trip || all.length === 0) return;
+    const files = all.slice(0, PHOTO_META_MAX);
+    const btn = document.getElementById('photoMetaBtn');
+    const statusEl = document.getElementById('photoMetaStatus');
+    const say = msg => { statusEl.textContent = msg; };
+    btn.disabled = true;
+    try {
+      /* 1) 촬영 날짜·시각·위치 읽기 */
+      say(`사진 ${files.length}장의 촬영 정보를 읽는 중...`);
+      const shots = [];
+      let noDate = 0, outside = 0, fileDate = 0;
+      for (const file of files) {
+        let meta = null;
+        try { meta = parseExif(await file.slice(0, 512 * 1024).arrayBuffer()); } catch (e) { meta = null; }
+        meta = meta || {};
+        let guessed = false;
+        if (!meta.date && Number(file.lastModified) > 0) {
+          /* 촬영 정보가 지워진 사진: 파일 날짜가 여행 기간 안일 때만 대신 씀 */
+          const d = new Date(file.lastModified);
+          meta.date = ymdLocal(d);
+          meta.time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+          guessed = true;
+        }
+        if (!meta.date) { noDate++; continue; }
+        const day = tripDayOfDate(trip, meta.date);
+        if (!day) { if (guessed) noDate++; else outside++; continue; }
+        if (guessed) fileDate++;
+        shots.push({ file, day, date: meta.date, time: meta.time, min: parseTimeToMinutes(meta.time) || 0, lat: meta.lat, lng: meta.lng });
+      }
+      shots.sort((a, b) => a.day - b.day || a.min - b.min);
+
+      /* 2) 이어서 찍은 사진은 한 곳으로 묶기 */
+      const groups = [];
+      shots.forEach(sh => {
+        const g = groups[groups.length - 1];
+        const near = g && g.day === sh.day && sh.min - g.lastMin <= PHOTO_GROUP_MIN
+          && (g.lat === undefined || sh.lat === undefined || kmBetween(g, sh) <= PHOTO_GROUP_KM);
+        if (near) {
+          g.count++;
+          g.lastMin = sh.min;
+          if (g.lat === undefined && sh.lat !== undefined) { g.lat = sh.lat; g.lng = sh.lng; }
+        } else {
+          groups.push({ day: sh.day, time: sh.time, firstMin: sh.min, lastMin: sh.min, count: 1, file: sh.file, lat: sh.lat, lng: sh.lng, key: `${sh.date}T${sh.time}` });
+        }
+      });
+      const have = new Set(trip.items.map(x => x.shot).filter(Boolean));
+      const fresh = groups.filter(g => !have.has(g.key));
+      const dupes = groups.length - fresh.length;
+
+      const skipNote = [
+        all.length > files.length ? `한 번에 ${PHOTO_META_MAX}장까지만 읽어 ${all.length - files.length}장은 남겼습니다` : '',
+        outside ? `여행 기간 밖 ${outside}장` : '',
+        noDate ? `촬영 날짜를 알 수 없는 ${noDate}장` : '',
+        dupes ? `이미 넣은 ${dupes}곳` : ''
+      ].filter(Boolean).join(', ');
+      if (fresh.length === 0) {
+        const last = tripDayDate(trip, trip.daysCount);
+        say(`넣을 사진이 없습니다. (${skipNote || '사진 없음'}) · 여행 기간 ${trip.startDate.slice(5).replace('-', '/')}~${last.getMonth() + 1}/${last.getDate()}`);
+        showToast('일정에 넣을 수 있는 사진이 없습니다.');
+        return;
+      }
+
+      /* 3) 대표 사진 준비 */
+      for (let i = 0; i < fresh.length; i++) {
+        say(`사진을 준비하는 중... (${i + 1}/${fresh.length})`);
+        try { fresh[i].dataUrl = await compressPhotoFile(fresh[i].file); } catch (e) { fresh[i].dataUrl = ''; }
+      }
+
+      /* 4) 장소 이름: 좌표 → 주소(OpenStreetMap), 그다음 AI가 사진과 주소를 보고 이름 붙임 */
+      const located = fresh.filter(g => g.lat !== undefined);
+      if (navigator.onLine) {
+        for (let i = 0; i < located.length && i < 25; i++) {
+          say(`촬영 위치의 주소를 찾는 중... (${i + 1}/${located.length})`);
+          if (i > 0) await new Promise(resolve => setTimeout(resolve, 1100));   // 주소 서비스 이용 규칙: 1초에 1번
+          located[i].geo = await reverseGeocode(located[i].lat, located[i].lng);
+          if (!located[i].geo && i === 0) break;   // 첫 요청부터 막히면 더 시도하지 않음
+        }
+      }
+      let aiNote = '';
+      if (settings.geminiApiKey && settings.photoAiNames !== false && navigator.onLine) {
+        const withPhoto = fresh.filter(g => g.dataUrl);
+        for (let at = 0; at < withPhoto.length && at < 24; at += 8) {
+          const part = withPhoto.slice(at, at + 8);
+          try {
+            const promptObj = buildPhotoNamePrompt(trip, part);
+            promptObj.extraParts = [];
+            for (const g of part) {
+              const small = await shrinkDataUrl(g.dataUrl, 640, 0.6);
+              promptObj.extraParts.push({ inline_data: { mime_type: 'image/jpeg', data: small.split(',')[1] } });
+            }
+            const { result } = await geminiJsonArray(promptObj, normalizePhotoNames, 8192, false, msg => { say(`AI가 장소 이름을 찾는 중... ${msg}`); });
+            part.forEach((g, i) => { if (result.has(i + 1)) g.ai = result.get(i + 1); });
+          } catch (err) {
+            aiNote = err.blocked ? 'Google AI에 연결되지 않아 주소로 이름을 붙였습니다' : 'AI가 답하지 못해 주소로 이름을 붙였습니다';
+            break;
+          }
+        }
+      }
+
+      const still = getCurrentTrip();
+      if (!still || still.id !== trip.id) return;
+
+      /* 5) 일정에 넣기 */
+      const photos = new Map();
+      const perDay = {};
+      let noPlace = 0;
+      snapshotForUndo();
+      fresh.forEach(g => {
+        const span = g.lastMin - g.firstMin;
+        const stay = span >= 20 ? Math.ceil(span / 30) * 30 : 0;   // 사진 간격은 머문 시간의 최소치라 30분 단위로 올림
+        const fromAi = !!g.ai;
+        const place = fromAi ? g.ai.name : ((g.geo && (g.geo.name || (g.geo.near && `${g.geo.near.split(',')[0]} 부근`))) || `사진 장소 (${g.time})`);
+        if (!fromAi && !g.geo) noPlace++;
+        const item = {
+          id: newId('item'), day: g.day, time: g.time, place,
+          category: fromAi ? g.ai.category : '관광',
+          duration: stay ? `${stay >= 60 ? Math.floor(stay / 60) + '시간' : ''}${stay % 60 ? (stay >= 60 ? ' ' : '') + (stay % 60) + '분' : ''}` : '',
+          nextTransit: '', transitAuto: false, transitTo: '',
+          memo: [fromAi ? g.ai.memo : '', g.count > 1 ? `📷 ${g.count}장` : '', g.geo && g.geo.near ? g.geo.near : ''].filter(Boolean).join(' · '),
+          done: true,              // 사진을 찍은 곳 = 다녀온 곳
+          shot: g.key
+        };
+        const abroad = !stopForItem(trip, item).isDomestic;
+        if (fromAi && g.ai.local && abroad) item.localName = g.ai.local;
+        /* 이름이 확실하지 않으면 지도는 촬영 좌표로 열리게 함 (좌표 검색은 Google 지도에서만 되므로 해외일 때만) */
+        if (g.lat !== undefined && abroad && !(fromAi && g.ai.sure)) item.mapName = `${g.lat.toFixed(5)},${g.lng.toFixed(5)}`;
+        if (g.dataUrl) {
+          const pid = newId('ph');
+          photos.set('my:' + pid, g.dataUrl);
+          item.myPhoto = pid;
+        }
+        insertItemByTime(trip, item);
+        perDay[g.day] = (perDay[g.day] || 0) + 1;
+      });
+      rememberPlacePhotos(photos, true);
+      await idbPutPhotos(photos);
+      saveState();
+      render();
+      uploadPendingMyPhotos();
+
+      const detail = Object.keys(perDay).map(Number).sort((a, b) => a - b).map(d => `Day ${d}: ${perDay[d]}곳`).join(', ');
+      const noGps = fresh.length - located.length;
+      say([
+        `사진으로 일정 ${fresh.length}곳을 넣었습니다. (${detail})`,
+        skipNote ? `제외: ${skipNote}.` : '',
+        fileDate ? `촬영 정보가 없는 ${fileDate}장은 파일 날짜로 넣었으니 시각을 확인해 주세요.` : '',
+        noGps ? `위치 정보가 없는 ${noGps}곳은 시각만 반영했습니다. (아이폰: 사진 고르는 화면의 '옵션'에서 위치 포함 / 안드로이드: 사진 선택 창이 위치를 지우는 경우가 많습니다)` : '',
+        aiNote ? `${aiNote}.` : '',
+        '장소 이름이 다르면 [수정]으로 고쳐 주세요.'
+      ].filter(Boolean).join(' '));
+      showToast(`사진으로 일정 ${fresh.length}곳을 추가했습니다. (${detail})`, { undo: true });
+    } catch (err) {
+      say(`사진을 읽지 못했습니다: ${err.message || '알 수 없는 오류'}`);
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   function pickMyPhoto(itemId) {
@@ -6031,6 +6550,7 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
 
   loadAll();
   if (!navigator.onLine) updateOnlineState();
+  setTimeout(() => { refreshModelList(); }, 5000);
 </script>
 </body>
 </html>
