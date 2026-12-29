@@ -1286,6 +1286,9 @@
   </div>
 </div>
 
+<!-- 일정 카드의 📷 버튼이 여는 사진 선택 (휴대폰: 카메라 / 사진 보관함) -->
+<input type="file" id="myPhotoFile" accept="image/*" style="display:none;" onchange="onMyPhotoChosen(this)" />
+
 <div class="status-toast" id="toast"></div>
 
 <script>
@@ -1607,6 +1610,8 @@
           ...(typeof x.placePhoto === 'boolean' ? { placePhoto: x.placePhoto } : {}),
           ...([1, 2, 3].includes(x.placePhotoSet) ? { placePhotoSet: x.placePhotoSet } : {}),
           ...(x.placePhotoPick === 2 ? { placePhotoPick: 2 } : {}),
+          /* 직접 넣은 사진: 사진 자체는 기기 보관소(와 비공개 Gist)에 두고 여기에는 번호만 남김 */
+          ...(SAFE_ID_RE.test(str(x.myPhoto)) ? { myPhoto: str(x.myPhoto), ...(/^[0-9a-f]{8,64}$/i.test(str(x.myPhotoGist)) ? { myPhotoGist: str(x.myPhotoGist) } : {}) } : {}),
           ...(str(x.localName).trim() ? { localName: str(x.localName).trim().slice(0, 80) } : {})
         };
       }),
@@ -1682,6 +1687,10 @@
       scheduleAutoPush();
     }
     lastTripsJson = json;
+    /* 어느 일정에서도 쓰지 않게 된 '직접 넣은 사진'은 잠시 뒤(되돌리기 시간 이후) 정리 */
+    const refs = collectMyPhotoRefs();
+    if (myPhotoRefs) myPhotoRefs.forEach((gist, id) => { if (!refs.has(id)) scheduleMyPhotoCleanup(id, gist); });
+    myPhotoRefs = refs;
     writeStorage(STORAGE_KEY, state);
   }
   function saveSettingsToStorage() { writeStorage(SETTINGS_KEY, settings); }
@@ -2101,6 +2110,7 @@
     renderDayBanner(trip);
     loadPhotosForDay(trip, state.selectedDay);
     ensurePlacePhotos(trip);
+    ensureMyPhotos(trip);
     renderBookings(trip);
     renderTickets(trip);
     renderExpenses(trip);
@@ -2199,6 +2209,7 @@
             <div class="map-links">${placeMaps}</div>
             <div class="ctrl-btns">
               ${(item.srcPlace && itemPhotoSet(item)) ? `<button class="ctrl-btn" onclick="openPhotoPicker('${item.id}')" title="방문 장소 사진 고르기 · 숨기기">🖼 사진</button>` : ''}
+              ${isFixedTimeItem(item) ? '' : `<button class="ctrl-btn" onclick="pickMyPhoto('${item.id}')" title="카메라로 찍거나 갤러리에서 골라 사진 넣기">📷</button>`}
               <button class="ctrl-btn" onclick="openEditItemModal('${item.id}')">수정</button>
               <button class="ctrl-btn" onclick="moveItem('${item.id}', -1)" ${idx === 0 ? 'disabled' : ''}>▲</button>
               <button class="ctrl-btn" onclick="moveItem('${item.id}', 1)" ${idx === dayItems.length - 1 ? 'disabled' : ''}>▼</button>
@@ -4797,6 +4808,16 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
   function hidePhoto(itemId) {
     const item = getCurrentTrip().items.find(x => x.id === itemId);
     if (!item) return;
+    if (item.myPhoto) {
+      /* 직접 넣은 사진은 숨기지 않고 지움 (되돌리기 가능). 지우면 방문 장소·위키 사진이 있을 때 그 사진이 다시 보임 */
+      snapshotForUndo();
+      delete item.myPhoto;
+      delete item.myPhotoGist;
+      saveState();
+      render();
+      showToast('넣은 사진을 지웠습니다.', { undo: true });
+      return;
+    }
     if (item.placePhoto === true) {
       item.placePhoto = false;   // 내 사진만 숨김 (기기에 받아 둔 사진과 방문 장소 앱의 원본은 그대로)
     } else {
@@ -5232,18 +5253,221 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
 
   function photoBlockHtml(item) {
     if (settings.showPhotos === false) return '';
-    const own = (item.placePhoto === true && item.srcPlace) ? (placePhotoUrls.get(itemPhotoKey(item)) || '') : '';
+    /* 직접 넣은 사진 > 방문 장소 앱 사진 > 위키백과 사진 순으로 한 장만 보임 */
+    const mine = item.myPhoto ? (placePhotoUrls.get('my:' + item.myPhoto) || '') : '';
+    const own = mine || ((item.placePhoto === true && item.srcPlace) ? (placePhotoUrls.get(itemPhotoKey(item)) || '') : '');
     const src = own || item.photo;
     if (!src) return '';
     const label = own
       ? '<span class="photo-src">내 사진</span>'
       : (item.photoPage ? `<a class="photo-src" href="${escapeHtml(item.photoPage)}" target="_blank" rel="noopener">사진: 위키백과</a>` : '');
+    const xTitle = mine ? '넣은 사진 지우기' : (own ? '이 사진 숨기기 (🖼 사진 버튼으로 다시 보이게 할 수 있음)' : '이 사진 숨기기');
     return `
           <div class="item-photo-wrap">
             <img class="item-photo" src="${escapeHtml(src)}" alt="" loading="lazy" ${own ? '' : 'crossorigin="anonymous"'} onclick="this.classList.toggle('expanded')" onerror="this.parentNode.style.display='none'" />
             ${label}
-            <button class="photo-x" onclick="hidePhoto('${item.id}')" title="${own ? '이 사진 숨기기 (🖼 사진 버튼으로 다시 보이게 할 수 있음)' : '이 사진 숨기기'}">✕</button>
+            <button class="photo-x" onclick="hidePhoto('${item.id}')" title="${xTitle}">✕</button>
           </div>`;
+  }
+
+  /* ==================== 직접 넣은 사진 (카메라 · 갤러리) ====================
+     - 고른 사진은 줄여서(긴 변 1280px JPEG) 이 기기의 보관소(IndexedDB)에 두고, 일정에는 번호만 남긴다.
+     - GitHub 토큰이 있으면 사진마다 비공개 Gist를 하나 만들어 올려, 다른 기기에서도 보이게 한다.
+       (한 Gist에 모으면 사진이 쌓일수록 올릴 때마다 전체를 주고받게 되어, 사진당 하나로 나눔)
+     - 어느 일정에서도 쓰지 않게 된 사진은 기기와 Gist에서 지운다. */
+  const MY_PHOTO_FILE = 'trip-photo.json';
+  let myPhotoRefs = null;        // 마지막 저장 시점에 쓰이던 사진 (번호 → Gist id)
+  let myPhotoTarget = null;      // 사진을 넣을 일정 id
+  let myPhotoBusy = false;
+  let myPhotoRetryAt = 0;
+
+  function collectMyPhotoRefs() {
+    const refs = new Map();
+    state.trips.forEach(t => t.items.forEach(x => { if (x.myPhoto) refs.set(x.myPhoto, x.myPhotoGist || ''); }));
+    return refs;
+  }
+
+  async function idbDeletePhoto(key) {
+    try {
+      const db = await mediaDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('placePhotos', 'readwrite');
+        tx.objectStore('placePhotos').delete(key);
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } catch (e) { /* 보관소 없음 */ }
+  }
+
+  /* 되돌리기(6초)가 끝난 뒤에도 쓰이지 않으면 정리. Gist 삭제는 연결돼 있을 때만 시도 */
+  function scheduleMyPhotoCleanup(id, gist) {
+    setTimeout(() => {
+      if (collectMyPhotoRefs().has(id)) return;
+      const key = 'my:' + id;
+      if (placePhotoUrls.has(key)) {
+        URL.revokeObjectURL(placePhotoUrls.get(key));
+        placePhotoUrls.delete(key);
+      }
+      idbDeletePhoto(key);
+      if (gist && settings.gistToken && navigator.onLine) {
+        fetch(`https://api.github.com/gists/${gist}`, { method: 'DELETE', headers: gistHeaders() }).catch(() => {});
+      }
+    }, 8000);
+  }
+
+  /* 사진을 긴 변 1280px JPEG로 줄임. 그래도 크면 단계적으로 더 줄여 Gist 한 파일(1MB)에 넉넉히 들어가게 함 */
+  async function compressPhotoFile(file) {
+    const original = await readAsDataUrl(file);
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('이 사진은 읽을 수 없습니다. JPG나 PNG 사진으로 다시 시도해 주세요.'));
+      el.src = original;
+    });
+    let out = '';
+    for (const [side, quality] of [[1280, 0.8], [1280, 0.65], [1024, 0.6], [800, 0.55]]) {
+      const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const g = canvas.getContext('2d');
+      g.fillStyle = '#fff';   // 투명 배경 사진은 흰 바탕으로
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      g.drawImage(img, 0, 0, canvas.width, canvas.height);
+      out = canvas.toDataURL('image/jpeg', quality);
+      if (out.length < 700 * 1024) break;
+    }
+    if (!out.startsWith('data:image/jpeg')) throw new Error('사진을 변환하지 못했습니다.');
+    return out;
+  }
+
+  function pickMyPhoto(itemId) {
+    myPhotoTarget = itemId;
+    const input = document.getElementById('myPhotoFile');
+    input.value = '';
+    input.click();   // 휴대폰에서는 '사진 찍기 / 사진 보관함'을 고르는 창이 뜸
+  }
+
+  async function onMyPhotoChosen(inputEl) {
+    const file = inputEl.files && inputEl.files[0];
+    const itemId = myPhotoTarget;
+    inputEl.value = '';
+    if (!file || !itemId) return;
+    if (!/^image\//.test(file.type)) {
+      showToast('사진 파일만 넣을 수 있습니다.');
+      return;
+    }
+    try {
+      showToast('사진을 준비하는 중...');
+      const dataUrl = await compressPhotoFile(file);
+      const item = getCurrentTrip().items.find(x => x.id === itemId);
+      if (!item) return;
+      const id = newId('ph');
+      const one = new Map([['my:' + id, dataUrl]]);
+      rememberPlacePhotos(one, true);
+      await idbPutPhotos(one);
+      snapshotForUndo();
+      item.myPhoto = id;
+      delete item.myPhotoGist;
+      saveState();
+      render();
+      showToast(settings.gistToken
+        ? '사진을 넣었습니다. 다른 기기에서도 보이도록 올리는 중입니다.'
+        : '사진을 넣었습니다. (이 기기에만 저장됩니다)', { undo: true });
+      uploadPendingMyPhotos();
+    } catch (err) {
+      showToast(err.message || '사진을 넣지 못했습니다.');
+    }
+  }
+
+  /* 아직 Gist에 올리지 못한 사진(오프라인에서 넣었거나 토큰을 나중에 넣은 경우 포함)을 올림 */
+  async function uploadPendingMyPhotos() {
+    if (myPhotoBusy || !settings.gistToken || !navigator.onLine || Date.now() < myPhotoRetryAt) return;
+    const pending = [];
+    state.trips.forEach(t => t.items.forEach(x => { if (x.myPhoto && !x.myPhotoGist) pending.push({ trip: t, item: x }); }));
+    if (pending.length === 0) return;
+    myPhotoBusy = true;
+    let changed = false;
+    try {
+      for (const { trip, item } of pending.slice(0, 5)) {
+        const id = item.myPhoto;
+        const data = (await idbGetPhotos(['my:' + id])).get('my:' + id);
+        if (!data) continue;   // 이 기기에 원본이 없으면 올릴 수 없음
+        const res = await fetch('https://api.github.com/gists', {
+          method: 'POST',
+          headers: { ...gistHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            description: `Trip Planner Photo · ${trip.title} · ${item.place}`.slice(0, 200),
+            public: false,
+            files: { [MY_PHOTO_FILE]: { content: JSON.stringify({ v: 1, id, data }) } }
+          })
+        });
+        if (!res.ok) throw gistError(res);
+        const made = await res.json();
+        if (item.myPhoto === id && /^[0-9a-f]{8,64}$/i.test(str(made.id))) {
+          item.myPhotoGist = made.id;
+          changed = true;
+        }
+      }
+    } catch (e) {
+      myPhotoRetryAt = Date.now() + 60000;   // 연결·권한 문제면 1분 뒤에 다시
+    } finally {
+      myPhotoBusy = false;
+    }
+    if (changed) saveState();
+  }
+
+  /* 화면에 올리지 못한 '직접 넣은 사진'을 기기 보관소 → 그 사진의 Gist 순으로 찾음 (다른 기기에서 넣은 사진 포함) */
+  async function ensureMyPhotos(trip) {
+    if (settings.showPhotos === false || myPhotoBusy) return;
+    const need = trip.items.filter(x => x.myPhoto && !placePhotoUrls.has('my:' + x.myPhoto) && !placePhotoMissing.has('my:' + x.myPhoto));
+    if (need.length === 0) {
+      uploadPendingMyPhotos();
+      return;
+    }
+    myPhotoBusy = true;
+    let shown = 0;
+    try {
+      shown += rememberPlacePhotos(await idbGetPhotos(need.map(x => 'my:' + x.myPhoto)));
+      const rest = need.filter(x => !placePhotoUrls.has('my:' + x.myPhoto));
+      if (navigator.onLine && Date.now() >= myPhotoRetryAt) {
+        for (const item of rest.filter(x => x.myPhotoGist).slice(0, 8)) {
+          const key = 'my:' + item.myPhoto;
+          const res = await fetch(`https://api.github.com/gists/${item.myPhotoGist}`, {
+            headers: settings.gistToken ? gistHeaders() : { 'Accept': 'application/vnd.github+json' }
+          });
+          if (res.status === 404) {
+            placePhotoMissing.add(key);
+            continue;
+          }
+          if (!res.ok) throw gistError(res);
+          const gist = await res.json();
+          const file = gist.files && (gist.files[MY_PHOTO_FILE] || Object.values(gist.files)[0]);
+          let content = file && file.content;
+          if (file && file.truncated && file.raw_url) {
+            const rawRes = await fetch(file.raw_url);
+            if (!rawRes.ok) throw new Error(`HTTP ${rawRes.status}`);
+            content = await rawRes.text();
+          }
+          let parsed = null;
+          try { parsed = JSON.parse(content || 'null'); } catch (e) { parsed = null; }
+          const one = new Map([[key, parsed && parsed.data]]);
+          if (rememberPlacePhotos(one)) {
+            shown++;
+            await idbPutPhotos(one);
+          } else {
+            placePhotoMissing.add(key);
+          }
+        }
+      }
+    } catch (e) {
+      myPhotoRetryAt = Date.now() + 60000;
+    } finally {
+      myPhotoBusy = false;
+    }
+    if (shown && state.trips.includes(trip)) render();
+    uploadPendingMyPhotos();
   }
 
   function ymdLocal(dt) {
@@ -5788,6 +6012,7 @@ ${text ? '아래 내용' : '첨부한 영수증'}${text && receiptFiles.length ?
       if (autoSyncReady()) setSyncBadge('⏸');
     } else {
       autoSync();   // 오프라인 동안 바꾼 내용을 올리고, 다른 기기의 변경을 받아옴
+      uploadPendingMyPhotos();   // 오프라인에서 넣은 사진을 올림
     }
   }
   window.addEventListener('online', updateOnlineState);
